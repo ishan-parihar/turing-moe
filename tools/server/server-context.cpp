@@ -4366,9 +4366,13 @@ public:
         try {
             auto & prompt = task.cli_prompt;
             if (mctx != nullptr) {
+#ifdef BEL_GLIMMER
                 if (mmproj_dynamic && glimmer) glimmer->mmproj_phase_begin(GLIMMER_MMPROJ_PREPROCESSING, 0, 0, 0, 0);
+#endif
                 task.tokens = process_mtmd_prompt(mctx, prompt, task.cli_files, init_opt);
+#ifdef BEL_GLIMMER
                 if (mmproj_dynamic && glimmer) glimmer->mmproj_phase_end();
+#endif
             } else {
                 task.tokens = std::move(tokenize_input_prompts(vocab, mctx, prompt, true, true, init_opt)[0]);
             }
@@ -4732,11 +4736,17 @@ public:
 
     // returns false to decline the task, it is offered again after the decode is done
     bool process_single_task(server_task && task, bool is_yielding) {
+#ifdef BEL_GLIMMER
+        const bool glimmer_session_task = glimmer &&
+            (task.type == SERVER_TASK_TYPE_SLOT_SAVE || task.type == SERVER_TASK_TYPE_SLOT_RESTORE);
+#else
+        const bool glimmer_session_task = false;
+#endif
         if (direct_backend && task.type != SERVER_TASK_TYPE_COMPLETION && task.type != SERVER_TASK_TYPE_INFILL &&
             task.type != SERVER_TASK_TYPE_CANCEL && task.type != SERVER_TASK_TYPE_CONTROL &&
             task.type != SERVER_TASK_TYPE_METRICS && task.type != SERVER_TASK_TYPE_BETELGEUSE_TELEMETRY &&
             task.type != SERVER_TASK_TYPE_SLOT_GET &&
-            !(glimmer && (task.type == SERVER_TASK_TYPE_SLOT_SAVE || task.type == SERVER_TASK_TYPE_SLOT_RESTORE))) {
+            !glimmer_session_task) {
             send_error(task, "direct checkpoint mode supports text generation only", ERROR_TYPE_NOT_SUPPORTED);
             return true;
         }
@@ -4988,6 +4998,7 @@ public:
                         break;
                     }
 
+#ifdef BEL_GLIMMER
                     if (direct_backend && glimmer) {
                         const int64_t t0 = ggml_time_us();
                         int n_saved = 0;
@@ -5008,6 +5019,7 @@ public:
                         queue_results.send(std::move(res));
                         break;
                     }
+#endif
 
                     if (!llama_state_seq_io_supported(ctx_tgt) ||
                             (ctx_dft && !llama_state_seq_io_supported(ctx_dft))) {
@@ -5077,6 +5089,7 @@ public:
                         break;
                     }
 
+#ifdef BEL_GLIMMER
                     if (direct_backend && glimmer) {
                         const int64_t t0 = ggml_time_us();
                         std::vector<llama_token> toks;
@@ -5099,6 +5112,7 @@ public:
                         queue_results.send(std::move(res));
                         break;
                     }
+#endif
 
                     if (!llama_state_seq_io_supported(ctx_tgt) ||
                             (ctx_dft && !llama_state_seq_io_supported(ctx_dft))) {
@@ -8003,14 +8017,22 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             direct_images = std::move(owned);
         } else if (res_type != TASK_RESPONSE_TYPE_NONE && ctx_server.mctx != nullptr) {
             // This is the case used by OAI compatible chat path with MTMD. TODO It can be moved to the path below.
+#ifdef BEL_GLIMMER
             if (ctx_server.mmproj_dynamic && ctx_server.glimmer) ctx_server.glimmer->mmproj_phase_begin(GLIMMER_MMPROJ_PREPROCESSING, 0, 0, 0, 0);
+#endif
             inputs.push_back(process_mtmd_prompt(ctx_server.mctx, prompt.get<std::string>(), files, ctx_server.init_opt));
+#ifdef BEL_GLIMMER
             if (ctx_server.mmproj_dynamic && ctx_server.glimmer) ctx_server.glimmer->mmproj_phase_end();
+#endif
         } else {
             // Everything else, including multimodal completions.
+#ifdef BEL_GLIMMER
             if (ctx_server.mmproj_dynamic && ctx_server.glimmer) ctx_server.glimmer->mmproj_phase_begin(GLIMMER_MMPROJ_PREPROCESSING, 0, 0, 0, 0);
+#endif
             inputs = tokenize_input_prompts(ctx_server.vocab, ctx_server.mctx, prompt, true, true, ctx_server.init_opt);
+#ifdef BEL_GLIMMER
             if (ctx_server.mmproj_dynamic && ctx_server.glimmer) ctx_server.glimmer->mmproj_phase_end();
+#endif
         }
 
         // tasks.reserve(inputs.size()); // TODO: this is inaccurate due to child tasks
