@@ -1108,10 +1108,15 @@ void server_realtime_slot::send_result(common_chat_input content, std::vector<fl
     queue_results.send(std::move(res));
 }
 
+int32_t server_realtime_slot::n_batch_eff() const {
+    const int32_t n_batch = (int32_t) llama_n_batch(ctx);
+    return n_batch_cap > 0 ? std::min(n_batch, n_batch_cap) : n_batch;
+}
+
 // appends tokens or embedding rows to the conversation, logits of the last one if asked
 bool server_realtime_slot::decode(const llama_token * tokens, const float * rows, int32_t n, bool logits_last) {
     const int32_t n_embd  = llama_model_n_embd_inp(model);
-    const int32_t n_batch = llama_n_batch(ctx);
+    int32_t       n_batch = n_batch_eff();
     // a full duplex model attends to a sliding window, its stream has no end
     if (!duplex && n_past + n >= n_ctx) {
         return fail("the conversation does not fit in the context", ERROR_TYPE_EXCEED_CONTEXT_SIZE);
@@ -1197,7 +1202,7 @@ bool server_realtime_slot::response_start(const server_realtime_op & op) {
             sparams.logit_bias.push_back(b);
         }
         int32_t ret;
-        while ((ret = gen.step_prompt(llama_n_batch(ctx))) > 0) {
+        while ((ret = gen.step_prompt(n_batch_eff())) > 0) {
         }
         if (ret < 0) {
             return fail("failed to start the response");
@@ -1314,7 +1319,7 @@ bool server_realtime_slot::duplex_start() {
     inp.data.seed     = sampling.seed;
     inp.data.stream   = true;
     inp.data.out_type = MTMD_HELPER_GEN_AUDIO_OUTTYPE_PCM;
-    if (gen.set_input(inp.get()) != 0 || gen.step_prompt(llama_n_batch(ctx)) != 0) {
+    if (gen.set_input(inp.get()) != 0 || gen.step_prompt(n_batch_eff()) != 0) {
         return fail("failed to start the response");
     }
     llama_memory_seq_rm(llama_get_memory(ctx), seq_id, -1, -1);

@@ -1615,7 +1615,7 @@ static int encode_mtmd_chunk(const server_slot & slot, mtmd::batch_ptr & mbatch,
 // note: this is not a member of server_slot because we want to run it inside yield_to_queue
 //       slot is passed as const to avoid accidental modification of the slot state
 //       some pointers are allowed to be used, they are not used by to_json()
-static int process_mtmd_chunk(const server_slot & slot, mtmd::batch_ptr & mbatch, size_t idx, size_t & n_tokens_out) {
+static int process_mtmd_chunk(const server_slot & slot, mtmd::batch_ptr & mbatch, size_t idx, size_t & n_tokens_out, int32_t n_batch_max) {
     GGML_ASSERT(slot.mctx);
     const auto & mctx = slot.mctx;
     const auto & input_tokens = slot.task->tokens;
@@ -1654,7 +1654,7 @@ static int process_mtmd_chunk(const server_slot & slot, mtmd::batch_ptr & mbatch
                     embd,
                     slot.prompt.tokens.pos_next(),
                     slot.id,
-                    llama_n_batch(slot.ctx_tgt),
+                    n_batch_max,
                     &new_n_past,
                     cb,
                     &cb_data
@@ -1813,6 +1813,10 @@ private:
     llama_context * ctx_tgt = nullptr;
 
     server_batch batch;
+
+    // logical batch size at init, the prefill phase can raise cparams.n_batch at runtime
+    int32_t n_batch_logical  = 0;
+    int32_t n_ubatch_logical = 0;
 
     llama_model   * model_dft = nullptr;
     llama_context * ctx_dft   = nullptr;
@@ -3153,6 +3157,8 @@ public:
         {
             const int32_t n_batch = llama_n_batch(ctx_tgt);
             const int32_t n_embd  = llama_model_n_embd_inp(model_tgt);
+            n_batch_logical  = n_batch;
+            n_ubatch_logical = llama_n_ubatch(ctx_tgt);
             batch.init(ctx_tgt, std::max(n_batch, params_base.n_parallel), n_embd);
         }
 
@@ -3742,6 +3748,7 @@ public:
         if (slot.task->type == SERVER_TASK_TYPE_REALTIME) {
             slot.rt = std::make_unique<server_realtime_slot>(ctx_tgt, mctx, slot.id, slot.n_ctx, slot.task->params.sampling,
                                                              queue_results, slot.task->id, slot.task->index);
+            slot.rt->n_batch_cap = n_batch_logical;
             slot.prompt_clear();
             slot.stats.update_prompt_start();
             slot.state      = SLOT_STATE_GENERATING;
@@ -5708,6 +5715,19 @@ public:
     }
 #endif
 
+    // the prefill phase can raise cparams.n_batch at runtime, but the logits output
+    // table is sized once from the initial n_batch - cap the logical batch we submit
+    // so that batch indices always stay inside output_ids
+    int32_t n_batch_submit() const {
+        const int32_t cur = (int32_t) llama_n_batch(ctx_tgt);
+        return n_batch_logical > 0 ? std::min(n_batch_logical, cur) : cur;
+    }
+
+    int32_t n_ubatch_submit() const {
+        const int32_t cur = (int32_t) llama_n_ubatch(ctx_tgt);
+        return n_ubatch_logical > 0 ? std::min(n_ubatch_logical, cur) : cur;
+    }
+
     void update_slots() {
 #if defined(LLAMA_BUILD_INKLING2_ENGINE) || defined(BEL_GLIMMER)
         if (direct_backend) {
@@ -5805,7 +5825,7 @@ public:
         }
 
         int32_t off_next = 0;
-        int32_t n_batch = llama_n_batch(ctx_tgt);
+        int32_t n_batch = n_batch_submit();
         for (int32_t off = 0; off < batch.size(); off = off_next) {
             const int32_t n_tokens = std::min(n_batch, batch.size() - off);
             try {
@@ -5823,7 +5843,7 @@ public:
                     off_next = off + n_tokens;
 
                     // on successful decode, restore the original batch size
-                    n_batch = llama_n_batch(ctx_tgt);
+                    n_batch = n_batch_submit();
                 } else {
                     // try again with the updated n_batch
                     continue;
@@ -5882,7 +5902,7 @@ public:
             llama_set_embeddings(ctx_tgt, true);
 
             if (slot.state == SLOT_STATE_PROCESSING_PROMPT) {
-                const int32_t ret = slot.tts.ctx.step_prompt(llama_n_batch(ctx_tgt));
+                const int32_t ret = slot.tts.ctx.step_prompt(n_batch_submit());
                 if (ret < 0) {
                     send_error(slot, "TTS prompt processing failed", ERROR_TYPE_SERVER);
                     slot.release();
@@ -6267,8 +6287,8 @@ public:
         }
 
         // process in chunks of params.n_batch
-        int32_t n_batch  = llama_n_batch(ctx_tgt);
-        int32_t n_ubatch = llama_n_ubatch(ctx_tgt);
+        int32_t n_batch  = n_batch_submit();
+        int32_t n_ubatch = n_ubatch_submit();
         batch.ensure_alloc(n_batch);
 
         auto & alora_scale       = batch.alora_scale;
@@ -6664,7 +6684,7 @@ public:
                         // original batch composition (and thus its numerics);
                         // a misaligned replay can flip near-tie greedy tokens
                         // even though the restored state is equivalent.
-                        const int32_t ub = std::max<int32_t>(1, (int32_t) llama_n_ubatch(ctx_tgt));
+                        const int32_t ub = std::max<int32_t>(1, n_ubatch_submit());
                         auto snap_it = slot.recr_snaps.rend();
                         for (auto it = slot.recr_snaps.rbegin(); it != slot.recr_snaps.rend(); ++it) {
                             if (it->first > p0) {
@@ -6782,7 +6802,7 @@ public:
                         size_t n_tokens_out = 0;
                         int32_t res = 0;
                         queue_tasks.yield_to_queue([&]() {
-                            res = process_mtmd_chunk(slot, slot.mbatch, cur_token_idx, n_tokens_out);
+                            res = process_mtmd_chunk(slot, slot.mbatch, cur_token_idx, n_tokens_out, n_batch_submit());
                         });
 
                         if (res != 0) {
@@ -7208,7 +7228,7 @@ public:
         const bool at_prompt_end = slot.recr_prompt_end > 0 && pnext == slot.recr_prompt_end;
         // capture at the largest ubatch-aligned position not past the prompt
         // end: replaying from there reproduces the original batch grid
-        const int32_t ub = std::max<int32_t>(1, (int32_t) llama_n_ubatch(ctx_tgt));
+        const int32_t ub = std::max<int32_t>(1, n_ubatch_submit());
         const llama_pos prompt_total = slot.task->n_tokens();
         const llama_pos aligned_target = prompt_total > 0 ? (prompt_total / ub) * ub : -1;
         const bool at_aligned = aligned_target > 0 && pnext >= aligned_target && last < aligned_target;

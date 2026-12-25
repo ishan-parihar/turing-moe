@@ -61,6 +61,10 @@ struct server_realtime_slot {
     std::string error;
     enum error_type error_type = ERROR_TYPE_SERVER;
 
+    // logical batch cap from context init, 0 = use llama_n_batch() as is; the prefill
+    // phase can raise cparams.n_batch at runtime but output_ids is sized once at init
+    int32_t n_batch_cap = 0;
+
 private:
     llama_context *        ctx;
     const llama_model *    model;
@@ -95,6 +99,7 @@ private:
     static constexpr int32_t duplex_discard_div = 6;
 
     bool fail(const std::string & msg, enum error_type type = ERROR_TYPE_SERVER);
+    int32_t n_batch_eff() const;
     void send_result(common_chat_input content, std::vector<float> audio, bool response_done = false);
     bool decode(const llama_token * tokens, const float * rows, int32_t n, bool logits_last);
     bool audio_rows();
