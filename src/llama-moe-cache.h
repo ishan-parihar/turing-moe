@@ -143,6 +143,18 @@ private:
     uint64_t pf_samples_    = 0;
 };
 
+// additive memory-ledger export for bel_memory_governor (P4); all fields are
+// best-effort and zero when the corresponding subsystem is absent
+struct llama_moe_cache_ledger {
+    uint64_t prefetch_useful_bytes = 0; // oracle-prefetched bytes later consumed by a plan
+    uint64_t prefetch_total_bytes  = 0; // bytes uploaded by oracle prefetches
+    double   prefetch_utility      = 0.0; // useful/total, 0 when nothing was prefetched
+    size_t   host_expert_bytes     = 0; // host-resident expert weights (RAM guaranteed)
+    size_t   host_cache_bytes      = 0; // pager victim + staging + Tier-1 host caches (RAM overflow)
+    size_t   vmm_reserved_bytes    = 0; // VMM expert-bank reserved address space
+    size_t   vmm_committed_bytes   = 0; // VMM expert-bank committed bytes
+};
+
 // keeps recently and repeatedly used experts of host-resident MoE layers in a device buffer
 // each layer has a slot map in host memory: when the scheduler copies it to the device, the copy callback uploads the missing experts
 class llama_moe_cache {
@@ -194,6 +206,7 @@ public:
     bool resize_dynamic(int32_t target_dyn_slots_per_group);
     llama_moe_cache_snapshot export_snapshot() const;
     void restore_snapshot(const llama_moe_cache_snapshot & snap);
+    llama_moe_cache_ledger export_ledger() const;
 
 private:
     struct impl;

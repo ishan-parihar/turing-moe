@@ -3018,6 +3018,35 @@ struct llama_moe_cache::impl {
         return snap;
     }
 
+    llama_moe_cache_ledger export_ledger() const {
+        wait_pf_worker();
+        llama_moe_cache_ledger led;
+        for (const group & g : groups) {
+            led.host_expert_bytes += g.host_bytes;
+            if (vmm_page) {
+                // one VMM reservation per bank: capacity is the reserved span,
+                // the mapped size tracks the committed prefix + dynamic tail
+                for (const ggml_tensor * bank : g.banks) {
+                    led.vmm_reserved_bytes  += bank_bytes(bank, g.max_slots + 1);
+                    led.vmm_committed_bytes += bank_bytes(bank, g.n_slots + 1);
+                }
+            }
+        }
+        // oracle prefetch bytes issued vs the share a later plan() consumed
+        led.prefetch_total_bytes = stats_oracle.bytes;
+        if (stats_oracle.prefetched > 0) {
+            led.prefetch_useful_bytes = (uint64_t) ((double) stats_oracle.bytes*stats_oracle.hits/stats_oracle.prefetched);
+            led.prefetch_utility      = (double) stats_oracle.hits/stats_oracle.prefetched;
+        }
+#if defined(__linux__) && defined(GGML_USE_CUDA)
+        if (pager) {
+            led.host_cache_bytes += pager->bytes;
+        }
+#endif
+        led.host_cache_bytes += sel_back.tier1_slots*sel_back.expert_bytes + sel_back.stage_slots*sel_back.expert_bytes;
+        return led;
+    }
+
     void restore_snapshot(const llama_moe_cache_snapshot & snap) {
         wait_pf_worker();
         for (auto & ly : layers) {
@@ -3664,4 +3693,8 @@ llama_moe_cache_snapshot llama_moe_cache::export_snapshot() const {
 
 void llama_moe_cache::restore_snapshot(const llama_moe_cache_snapshot & snap) {
     pimpl->restore_snapshot(snap);
+}
+
+llama_moe_cache_ledger llama_moe_cache::export_ledger() const {
+    return pimpl->export_ledger();
 }

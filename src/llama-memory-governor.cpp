@@ -4,6 +4,7 @@
 #include "llama-memory-hybrid.h"
 #include "llama-model.h"
 #include "llama-moe-cache.h"
+#include "moe_pager.h"
 
 #ifdef GGML_USE_CUDA
 #include "qsa-host-store.h"
@@ -80,6 +81,7 @@ bel_memory_ledger bel_memory_governor::snapshot(
                 const auto st = store->statistics();
                 ledger.kv_gpu_mapped_bytes = st.gpu_hot_bytes + st.gpu_work_bytes;
                 ledger.kv_gpu_reserved_bytes = st.gpu_hot_reserved_bytes;
+                ledger.kv_host_bytes = st.ram_history_bytes + st.host_metadata_bytes;
                 if (store->direct()) {
                     ledger.kv_mapped_cells = st.direct_mapped_cells;
                     ledger.kv_mode = st.direct_vmm ? "direct-vmm" : "direct-realloc";
@@ -106,7 +108,34 @@ bel_memory_ledger bel_memory_governor::snapshot(
                 }
             }
         }
+        const auto mled = moe_cache->export_ledger();
+        ledger.ram_guaranteed_bytes = mled.host_expert_bytes;
+        ledger.ram_overflow_bytes  += mled.host_cache_bytes;
+        ledger.vmm_reserved_bytes   = mled.vmm_reserved_bytes;
+        ledger.vmm_committed_bytes  = mled.vmm_committed_bytes;
+        ledger.prefetch_useful_bytes += mled.prefetch_useful_bytes;
+        ledger.prefetch_total_bytes  += mled.prefetch_total_bytes;
     }
+
+    // P4 admission ledger: guaranteed vs evictable placement, all additive
+    ledger.vram_guaranteed_bytes = ledger.model_bytes + ledger.perm_bank_bytes;
+    ledger.vram_overflow_bytes   = ledger.dyn_bank_bytes;
+    ledger.kv_gpu_bytes          = ledger.kv_gpu_mapped_bytes + ledger.kv_gpu_reserved_bytes;
+    if (model.per_layer_tok_embd) {
+        ledger.ple_bytes += ggml_nbytes(model.per_layer_tok_embd);
+    }
+    if (model.per_layer_tok_embd_s) {
+        ledger.ple_bytes += ggml_nbytes(model.per_layer_tok_embd_s);
+    }
+    {
+        uint64_t pf_useful = 0, pf_total = 0, pf_cache = 0;
+        moe_pager::fleet_prefetch_stats(pf_useful, pf_total, pf_cache);
+        ledger.ram_overflow_bytes      += pf_cache;
+        ledger.prefetch_useful_bytes   += pf_useful;
+        ledger.prefetch_total_bytes    += pf_total;
+    }
+    ledger.prefetch_utility = ledger.prefetch_total_bytes > 0 ?
+        (double) ledger.prefetch_useful_bytes/ledger.prefetch_total_bytes : 0.0;
 
     last = ledger;
     return ledger;
@@ -127,6 +156,15 @@ void bel_memory_governor::log_ledger(const bel_memory_ledger & l) const {
         l.kv_mapped_cells, l.kv_logical_cells,
         l.idx_recr_bytes/mib, l.sched_compute_bytes/mib,
         l.overflowed ? " [OVERFLOW]" : "");
+    LLAMA_LOG_INFO(
+        "memory_ledger[%llu %s]: vram_guaranteed=%.1f vram_overflow=%.1f ram_guaranteed=%.1f ram_overflow=%.1f "
+        "kv_gpu=%.1f kv_host=%.1f ple=%.1f vmm=%.1f/%.1f MiB prefetch=%.1f/%.1f MiB (utility=%.2f)\n",
+        (unsigned long long) l.step_id, l.reason.c_str(),
+        l.vram_guaranteed_bytes/mib, l.vram_overflow_bytes/mib,
+        l.ram_guaranteed_bytes/mib, l.ram_overflow_bytes/mib,
+        l.kv_gpu_bytes/mib, l.kv_host_bytes/mib, l.ple_bytes/mib,
+        l.vmm_committed_bytes/mib, l.vmm_reserved_bytes/mib,
+        l.prefetch_useful_bytes/mib, l.prefetch_total_bytes/mib, l.prefetch_utility);
 }
 
 bel_governor_action bel_memory_governor::ensure_for_batch(

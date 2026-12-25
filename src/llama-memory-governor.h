@@ -31,6 +31,20 @@ struct bel_memory_ledger {
     uint32_t    kv_mapped_cells       = 0;
     uint32_t    kv_logical_cells      = 0;
     bool        overflowed            = false;
+
+    // P4 admission ledger: guaranteed vs evictable/overflow placement, all additive
+    size_t      vram_guaranteed_bytes = 0; // model weights + permanent expert bank on GPU
+    size_t      vram_overflow_bytes   = 0; // dynamic expert bank, evictable under pressure
+    size_t      ram_guaranteed_bytes  = 0; // host expert weights needed by the CPU path
+    size_t      ram_overflow_bytes    = 0; // pager victim/Tier-1/staging host caches
+    size_t      kv_gpu_bytes          = 0; // KV mapped + reserved on GPU
+    size_t      kv_host_bytes         = 0; // KV history + metadata on host RAM/NVMe
+    size_t      ple_bytes             = 0; // PLE n-gram embedding table, host-resident
+    size_t      vmm_reserved_bytes    = 0; // VMM expert-bank reserved address space
+    size_t      vmm_committed_bytes   = 0; // VMM expert-bank committed (mapped) bytes
+    uint64_t    prefetch_useful_bytes = 0; // prefetch bytes later consumed by a plan/commit
+    uint64_t    prefetch_total_bytes  = 0; // prefetch bytes issued (oracle + pager)
+    double      prefetch_utility      = 0.0; // useful/total, 0 when nothing was prefetched
 };
 
 struct bel_governor_action {

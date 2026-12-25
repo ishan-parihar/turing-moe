@@ -182,6 +182,11 @@ public:
     // completed prefetch reads still unconsumed when a demand commit for the
     // same expert arrived (prefetch hit); cumulative
     long stats_pf_hit()   const { return n_pf_hit_; }
+
+    // Fleet-wide totals across all live pager instances; the memory governor
+    // owns no pager handle (it lives in the context), so it reads these.
+    // useful/total are prefetch bytes consumed by a later demand commit.
+    static void fleet_prefetch_stats(uint64_t & useful_bytes, uint64_t & total_bytes, uint64_t & cache_bytes);
     static void * worker_stream();
     static void * worker_event();
 
