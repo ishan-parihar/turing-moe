@@ -2,25 +2,46 @@
 #include "mma.cuh"
 
 #include <climits>
+#include <cstdlib>
+#include <cstring>
 #include <mutex>
 
 namespace ggml_cuda_gated_delta_net_mma {
 constexpr int D = 128;
 using bf16      = nv_bfloat16;
 
-template <int R, int C> struct matrix {
+// hi/lo split element type. BF16 on Ampere and newer; FP16 on Turing, where only
+// the m16n8k8.f16 MMA shape exists. FP16 has a smaller exponent range, so inputs
+// are parity-tested separately (BEL_GDN_MMA_SM75).
+template <typename ET> struct gdn_traits;
+template <> struct gdn_traits<nv_bfloat16> {
+    using pair = nv_bfloat162;
+    static __device__ __forceinline__ pair   pack2(float2 x)  { return __float22bfloat162_rn(x); }
+    static __device__ __forceinline__ float2 unpack2(pair p)  { return __bfloat1622float2(p); }
+    static __device__ __forceinline__ nv_bfloat16 pack1(float x) { return __float2bfloat16(x); }
+    static __device__ __forceinline__ float  unpack1(nv_bfloat16 e) { return __bfloat162float(e); }
+};
+template <> struct gdn_traits<half> {
+    using pair = half2;
+    static __device__ __forceinline__ pair   pack2(float2 x)  { return __float22half2_rn(x); }
+    static __device__ __forceinline__ float2 unpack2(pair p)  { return __half22float2(p); }
+    static __device__ __forceinline__ half   pack1(float x)   { return __float2half_rn(x); }
+    static __device__ __forceinline__ float  unpack1(half e)  { return __half2float(e); }
+};
+
+template <int R, int C, typename ET = nv_bfloat16> struct matrix {
 #ifdef GGML_USE_HIP
     static constexpr int alloc = C + 4;
 #else
     static constexpr int alloc = C;
 #endif // GGML_USE_HIP
-    bf16 hi[R * alloc], lo[R * alloc];
+    ET hi[R * alloc], lo[R * alloc];
 
     static __device__ __forceinline__ int index(int r, int c) {
 #ifdef GGML_USE_HIP
         return r * alloc + c;
 #else
-        return 2 * ggml_cuda_mma::swizzle<C / 2, nv_bfloat162>(r * (C / 2) + c / 2, r) + c % 2;
+        return 2 * ggml_cuda_mma::swizzle<C / 2, typename gdn_traits<ET>::pair>(r * (C / 2) + c / 2, r) + c % 2;
 #endif // GGML_USE_HIP
     }
 
@@ -29,31 +50,31 @@ template <int R, int C> struct matrix {
         store(r, c, x.x);
         store(r, c + 1, x.y);
 #else
-        const int    i                            = index(r, c);
-        const auto   h                            = __float22bfloat162_rn(x);
-        const float2 rounded                      = __bfloat1622float2(h);
-        *reinterpret_cast<nv_bfloat162 *>(hi + i) = h;
-        *reinterpret_cast<nv_bfloat162 *>(lo + i) =
-            __float22bfloat162_rn(make_float2(x.x - rounded.x, x.y - rounded.y));
+        const int    i                               = index(r, c);
+        const auto   h                               = gdn_traits<ET>::pack2(x);
+        const float2 rounded                         = gdn_traits<ET>::unpack2(h);
+        *reinterpret_cast<typename gdn_traits<ET>::pair *>(hi + i) = h;
+        *reinterpret_cast<typename gdn_traits<ET>::pair *>(lo + i) =
+            gdn_traits<ET>::pack2(make_float2(x.x - rounded.x, x.y - rounded.y));
 #endif // GGML_USE_MUSA
     }
 
     __device__ __forceinline__ void store(int r, int c, float x) {
-        const int  i = index(r, c);
-        const bf16 h = __float2bfloat16(x);
-        hi[i]        = h;
-        lo[i]        = __float2bfloat16(x - __bfloat162float(h));
+        const int i = index(r, c);
+        const ET h = gdn_traits<ET>::pack1(x);
+        hi[i]      = h;
+        lo[i]      = gdn_traits<ET>::pack1(x - gdn_traits<ET>::unpack1(h));
     }
 };
 
-template <int C, int V> struct alignas(128) shared {
-    matrix<C, D> q, k;
-    matrix<C, C> p, inverse;
-    matrix<C, V> delta;
+template <int C, int V, typename ET = nv_bfloat16> struct alignas(128) shared {
+    matrix<C, D, ET> q, k;
+    matrix<C, C, ET> p, inverse;
+    matrix<C, V, ET> delta;
 
     union {
-        matrix<D, V> state;
-        matrix<C, V> solved;
+        matrix<D, V, ET> state;
+        matrix<C, V, ET> solved;
     } scratch;
 
     float lower[C * C], prefix[C], beta[C];
@@ -61,22 +82,22 @@ template <int C, int V> struct alignas(128) shared {
     static __device__ __forceinline__ int lower_index(int r, int c) { return r * C + c; }
 };
 
-#if defined(AMPERE_MMA_AVAILABLE) || (defined(AMD_WMMA_AVAILABLE) && defined(RDNA3)) || defined(AMD_MFMA_AVAILABLE)
+#if defined(AMPERE_MMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || (defined(AMD_WMMA_AVAILABLE) && defined(RDNA3)) || defined(AMD_MFMA_AVAILABLE)
 using namespace ggml_cuda_mma;
 #ifdef GGML_USE_HIP
 using acc    = tile<16, 16, float, DATA_LAYOUT_J_MAJOR>;
-using a_tile = tile<16, 8, nv_bfloat162, get_input_data_layout()>;
-using b_tile = a_tile;
+template <typename ET> using a_tile_t = tile<16, 8, nv_bfloat162, get_input_data_layout()>;
+template <typename ET> using b_tile_t = a_tile_t<ET>;
 #else
 using acc    = tile<16, 8, float>;
-using a_tile = tile<16, 8, nv_bfloat162>;
-using b_tile = tile<8, 8, nv_bfloat162>;
+template <typename ET> using a_tile_t = tile<16, 8, typename gdn_traits<ET>::pair>;
+template <typename ET> using b_tile_t = tile<8, 8, typename gdn_traits<ET>::pair>;
 #endif // GGML_USE_HIP
 
-template <class tile_t, bool TRANS, int R, int C>
-__device__ __forceinline__ tile_t load(const matrix<R, C> & m, int row, int col, bool low) {
+template <class tile_t, bool TRANS, int R, int C, typename ET>
+__device__ __forceinline__ tile_t load(const matrix<R, C, ET> & m, int row, int col, bool low) {
     tile_t       t;
-    const bf16 * data = low ? m.lo : m.hi;
+    const ET *   data = low ? m.lo : m.hi;
 #ifdef GGML_USE_HIP
 #ifdef AMD_MFMA_AVAILABLE
     if constexpr (!TRANS) {
@@ -104,7 +125,7 @@ __device__ __forceinline__ tile_t load(const matrix<R, C> & m, int row, int col,
     }
 #endif // AMD_MFMA_AVAILABLE
 #else
-    const auto * packed = reinterpret_cast<const nv_bfloat162 *>(data);
+    const auto * packed = reinterpret_cast<const typename gdn_traits<ET>::pair *>(data);
     if constexpr (TRANS) {
         load_ldmatrix_trans_swizzled<C / 2>(t, packed, col * (C / 2) + row / 2);
     } else {
@@ -114,22 +135,23 @@ __device__ __forceinline__ tile_t load(const matrix<R, C> & m, int row, int col,
     return t;
 }
 
-// B is addressed as B-transpose. Preserve both BF16 first-order residual terms.
-template <int K, bool TA = false, bool TB = false, int AR, int AC, int BR, int BC>
-__device__ __forceinline__ void product(acc & c, const matrix<AR, AC> & a, const matrix<BR, BC> & b, int row, int col) {
+// B is addressed as B-transpose. Preserve both FP16/BF16 first-order residual terms.
+template <int K, bool TA = false, bool TB = false, int AR, int AC, int BR, int BC, typename ET>
+__device__ __forceinline__ void product(acc & c, const matrix<AR, AC, ET> & a, const matrix<BR, BC, ET> & b, int row, int col) {
 #pragma unroll
     for (int k = 0; k < K; k += 16) {
-        const auto ah = load<a_tile, TA>(a, row, k, false);
-        const auto al = load<a_tile, TA>(a, row, k, true);
-        const auto bh = load<b_tile, TB>(b, col, k, false);
-        const auto bl = load<b_tile, TB>(b, col, k, true);
+        const auto ah = load<a_tile_t<ET>, TA>(a, row, k, false);
+        const auto al = load<a_tile_t<ET>, TA>(a, row, k, true);
+        const auto bh = load<b_tile_t<ET>, TB>(b, col, k, false);
+        const auto bl = load<b_tile_t<ET>, TB>(b, col, k, true);
         mma(c, al, bh);
         mma(c, ah, bl);
         mma(c, ah, bh);
     }
 }
 
-template <int R, int C> __device__ __forceinline__ void store(matrix<R, C> & m, const acc & x, int r, int c) {
+template <int R, int C, typename ET>
+__device__ __forceinline__ void store(matrix<R, C, ET> & m, const acc & x, int r, int c) {
 #pragma unroll
 #ifdef GGML_USE_HIP
     for (int i = 0; i < acc::ne; ++i) {
@@ -141,13 +163,19 @@ template <int R, int C> __device__ __forceinline__ void store(matrix<R, C> & m, 
     }
 #endif // GGML_USE_HIP
 }
-#endif // defined(AMPERE_MMA_AVAILABLE) || (defined(AMD_WMMA_AVAILABLE) && defined(RDNA3)) || defined(AMD_MFMA_AVAILABLE)
+#endif // defined(AMPERE_MMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || (defined(AMD_WMMA_AVAILABLE) && defined(RDNA3)) || defined(AMD_MFMA_AVAILABLE)
 
 // Each block owns V independent value columns and advances by C tokens.
-// Keep recurrent state in FP32; pack high/residual BF16 operands inside the block.
+// Keep recurrent state in FP32; pack high/residual operands inside the block.
 template <int C, int V, int BLOCKS = 1>
 static __global__ __launch_bounds__(256, BLOCKS) void gdn_single(ggml_cuda_gdn_mma_args a) {
-#if defined(AMPERE_MMA_AVAILABLE) || (defined(AMD_WMMA_AVAILABLE) && defined(RDNA3)) || defined(AMD_MFMA_AVAILABLE)
+#if defined(AMPERE_MMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || (defined(AMD_WMMA_AVAILABLE) && defined(RDNA3)) || defined(AMD_MFMA_AVAILABLE)
+#if defined(TURING_MMA_AVAILABLE) && !defined(AMPERE_MMA_AVAILABLE)
+    // Turing has no BF16 MMA: the hi/lo operands use FP16 (2x m16n8k8 per product).
+    using elem_t = half;
+#else
+    using elem_t = nv_bfloat16;
+#endif
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
     static_assert(256 % warp_size == 0, "block must span a whole number of waves");
     constexpr int warps = 256 / warp_size;
@@ -159,7 +187,7 @@ static __global__ __launch_bounds__(256, BLOCKS) void gdn_single(ggml_cuda_gdn_m
 #endif // GGML_USE_HIP
     static_assert(C >= 16 && (C & (C - 1)) == 0 && V % N == 0 && D % V == 0, "invalid GDN tile");
     extern __shared__ __align__(128) unsigned char bytes[];
-    auto & s    = *reinterpret_cast<shared<C, V> *>(bytes);
+    auto & s    = *reinterpret_cast<shared<C, V, elem_t> *>(bytes);
     const int lane = threadIdx.x;
     const int warp = threadIdx.y;
     const int tid = warp * warp_size + lane;
@@ -373,7 +401,7 @@ static __global__ __launch_bounds__(256, BLOCKS) void gdn_single(ggml_cuda_gdn_m
             const int t = i / V;
             const int v = i % V;
             const int j = s.scratch.solved.index(t, v);
-            const float x = __bfloat162float(s.scratch.solved.hi[j]) + __bfloat162float(s.scratch.solved.lo[j]);
+            const float x = gdn_traits<elem_t>::unpack1(s.scratch.solved.hi[j]) + gdn_traits<elem_t>::unpack1(s.scratch.solved.lo[j]);
             s.delta.store(t, v, x * expf(s.prefix[valid - 1] - s.prefix[t]));
         }
         __syncthreads();
@@ -404,7 +432,7 @@ static __global__ __launch_bounds__(256, BLOCKS) void gdn_single(ggml_cuda_gdn_m
 #else
     GGML_UNUSED_VARS(a);
     NO_DEVICE_CODE;
-#endif // defined(AMPERE_MMA_AVAILABLE) || (defined(AMD_WMMA_AVAILABLE) && defined(RDNA3)) || defined(AMD_MFMA_AVAILABLE)
+#endif // defined(AMPERE_MMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || (defined(AMD_WMMA_AVAILABLE) && defined(RDNA3)) || defined(AMD_MFMA_AVAILABLE)
 }
 
 template <int C, int V, int BLOCKS = 1>
@@ -466,6 +494,24 @@ static gdn_path select_gdn_mma_path(int device, const ggml_cuda_gdn_mma_args & a
     return gdn_path::ar;
 #else
     // Enable only architectures benchmarked for this schedule. MMA support alone does not imply a speedup.
+    if (info.cc == GGML_CUDA_CC_TURING) {
+        // Turing runs the same schedule with FP16 hi/lo operands (2x m16n8k8 per product).
+        // Opt-in only: the FP16 exponent range is unproven for GDN state magnitudes.
+        const char * e = std::getenv("BEL_GDN_MMA_SM75");
+        if (e == nullptr || std::strcmp(e, "1") != 0) {
+            return gdn_path::ar;
+        }
+        // Value splitting pays off when whole heads leave at least half the SMs idle.
+        if (a.H * a.n_seqs * 2 <= info.nsm) {
+            // A grid that already fits in one wave benefits from a larger register budget.
+            if (a.H * a.n_seqs * 4 <= info.nsm) {
+                return init<16, 32, 1>(device) ? gdn_path::slice32_one_block : gdn_path::ar;
+            }
+            return init<16, 32, 2>(device) ? gdn_path::slice32_two_blocks : gdn_path::ar;
+        }
+        // whole_head (V=128) needs more shared memory than the sm_75 limit allows.
+        return gdn_path::ar;
+    }
     if (!ampere_mma_available(info.cc) ||
         (info.cc != GGML_CUDA_CC_AMPERE_GA10X && info.cc != GGML_CUDA_CC_ADA_LOVELACE &&
          info.cc != GGML_CUDA_CC_BLACKWELL && info.cc != GGML_CUDA_CC_GB10)) {

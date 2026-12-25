@@ -8,7 +8,9 @@
 #if defined(GGML_CUDA_USE_CUB) && !defined(GGML_USE_MUSA)
 #include <cub/version.cuh>
 // Retain the tested legacy threshold-tie contract; newer DeviceTopK dispatch is not qualified.
-#if CUB_VERSION == 300304
+// CCCL 3.5.0 (CUDA 13.5) is accepted as well: the BlockRadixSort keys are a total order
+// (score bits + ~column), so the sorted result does not depend on the CUB version.
+#if CUB_VERSION == 300304 || CUB_VERSION == 300500
 #define GGML_CUDA_QSA_SELECTOR
 #include <cub/block/block_radix_sort.cuh>
 #endif
@@ -1159,7 +1161,11 @@ bool ggml_cuda_lightning_indexer_supported(int device, const ggml_tensor * dst) 
         if (pools > qsa_top && pools <= qsa_pools && q->ne[2] > qsa_queries && q->ne[2] <= info.nsm) {
             return false;
         }
-        return info.cc == GGML_CUDA_CC_AMPERE_GA10X &&
+        // Turing (sm_75) runs the same kernels: no cp.async, no MMA, all static shared
+        // memory. Opt-in until the CUB 3.5.0 parity run is signed off (BEL_QSA_SM75=1).
+        const char * qsa_sm75 = std::getenv("BEL_QSA_SM75");
+        const bool turing_ok  = info.cc == GGML_CUDA_CC_TURING && qsa_sm75 != nullptr && std::strcmp(qsa_sm75, "1") == 0;
+        return (info.cc == GGML_CUDA_CC_AMPERE_GA10X || turing_ok) &&
             q->type == GGML_TYPE_F32 && q->ne[0] == 128 && q->ne[1] == 4 && q->ne[3] == 1 &&
             q->nb[0] == sizeof(float) && q->nb[1] % 16 == 0 && q->nb[2] % 16 == 0 &&
             k->type == GGML_TYPE_Q4_0 && k->ne[0] == 128;
