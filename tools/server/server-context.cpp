@@ -5047,10 +5047,18 @@ public:
                                     {"kv_mapped_cells",       (int64_t) ledger.kv_mapped_cells},
                                     {"kv_logical_cells",      (int64_t) ledger.kv_logical_cells},
                                     {"overflowed",            ledger.overflowed},
-                                    // TODO(EXEC-04): wire additive bel_memory_ledger fields
-                                    // (vram_guaranteed_bytes, vram_overflow_bytes, ram_*,
-                                    //  kv_gpu_bytes, kv_host_bytes, ple_bytes, vmm_*,
-                                    //  prefetch_utility) here once they land in src/.
+                                    {"vram_guaranteed_bytes", ledger.vram_guaranteed_bytes},
+                                    {"vram_overflow_bytes",   ledger.vram_overflow_bytes},
+                                    {"ram_guaranteed_bytes",  ledger.ram_guaranteed_bytes},
+                                    {"ram_overflow_bytes",    ledger.ram_overflow_bytes},
+                                    {"kv_gpu_bytes",          ledger.kv_gpu_bytes},
+                                    {"kv_host_bytes",         ledger.kv_host_bytes},
+                                    {"ple_bytes",             ledger.ple_bytes},
+                                    {"vmm_reserved_bytes",    ledger.vmm_reserved_bytes},
+                                    {"vmm_committed_bytes",   ledger.vmm_committed_bytes},
+                                    {"prefetch_useful_bytes", ledger.prefetch_useful_bytes},
+                                    {"prefetch_total_bytes",  ledger.prefetch_total_bytes},
+                                    {"prefetch_utility",      ledger.prefetch_utility},
                                 };
                             } catch (const std::exception &) {
                             }
