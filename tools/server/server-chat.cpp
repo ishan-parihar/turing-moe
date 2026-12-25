@@ -306,7 +306,13 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
         // Only "effort" is handled so far
         const json & reasoning = response_body.at("reasoning");
         if (reasoning.contains("effort")) {
-            chatcmpl_body["reasoning_effort"] = reasoning.at("effort");
+            json effort = reasoning.at("effort");
+            // Codex sends "medium", which several templates reject; map it to "high"
+            if (effort.is_string() && effort.get<std::string>() == "medium") {
+                SRV_DBG("%s\n", "reasoning.effort \"medium\" is not supported by the chat template, mapping to \"high\"");
+                effort = "high";
+            }
+            chatcmpl_body["reasoning_effort"] = effort;
         }
         chatcmpl_body.erase("reasoning");
     }

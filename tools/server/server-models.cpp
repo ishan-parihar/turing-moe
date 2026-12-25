@@ -1247,6 +1247,27 @@ void server_models::load(const std::string & name, const load_options & opts) {
         std::vector<std::string> child_env  = base_env; // copy
         child_env.push_back(std::string(SERVER_ENV_ROUTER_PORT) + "=" + std::to_string(base_params.port));
 
+        // BEL_EXPERT_GGUF_PATH is process env inherited by every child; a router-wide
+        // value would make one model's expert pread staging read another model's GGUF.
+        // Point it at this child's own shard-1 file (llama-moe-cache derives the rest
+        // from the -00001-of- name), or drop it when the model is not a local GGUF.
+        {
+            std::string gguf_path;
+            for (size_t i = 0; i + 1 < child_args.size(); ++i) {
+                if (child_args[i] == "--model") {
+                    gguf_path = child_args[i + 1];
+                    break;
+                }
+            }
+            const bool is_gguf = gguf_path.size() > 5 && gguf_path.compare(gguf_path.size() - 5, 5, ".gguf") == 0;
+            child_env.erase(std::remove_if(child_env.begin(), child_env.end(), [](const std::string & e) {
+                return e.rfind("BEL_EXPERT_GGUF_PATH=", 0) == 0;
+            }), child_env.end());
+            if (is_gguf) {
+                child_env.push_back("BEL_EXPERT_GGUF_PATH=" + gguf_path);
+            }
+        }
+
         if (opts.role == SERVER_ROLE_DOWNLOAD) {
             inst.meta.status = SERVER_MODEL_STATUS_DOWNLOADING;
             child_env.push_back(std::string(SERVER_ENV_CHILD_ROLE) + "=" + server_role_type_to_str(SERVER_ROLE_DOWNLOAD));

@@ -10,6 +10,7 @@
 #include "build-info.h"
 #include "common.h"
 #include "fit.h"
+#include "gguf.h"
 #include "llama.h"
 #include "log.h"
 #include "betelgeuse-splash.h"
@@ -19,10 +20,15 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <clocale>
 #include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
 #include <mutex>
 #include <signal.h>
+#include <sstream>
 #include <thread> // for std::thread::hardware_concurrency
 #include <unordered_map>
 
@@ -524,6 +530,424 @@ static int server_run_measure(common_params & params, server_role & role, common
 }
 
 //
+// Ollama-compatible discovery API (/api/*)
+//
+// served by both the router and single-model mode so harnesses that speak the
+// Ollama API can auto-discover the local models on the same port
+//
+
+struct ollama_model_entry {
+    std::string name;
+    std::vector<std::string> files;   // GGUF files, for the size and modified_at fields
+    std::string shard1;               // first shard, for the GGUF metadata
+    std::string status;               // server_model_status_to_string(), empty when unknown
+    uint64_t size_vram = 0;           // VRAM bytes of the running instance, when known
+    bool size_vram_known = false;
+    common_preset preset;             // router mode only, for /api/show
+    bool has_preset = false;
+};
+
+static uint64_t ollama_files_size(const std::vector<std::string> & files, int64_t * modified_ms = nullptr) {
+    uint64_t total = 0;
+    int64_t latest = 0;
+    for (const auto & p : files) {
+        std::error_code ec;
+        const auto sz = std::filesystem::file_size(p, ec);
+        if (ec) {
+            continue;
+        }
+        total += (uint64_t) sz;
+        const auto wt = std::filesystem::last_write_time(p, ec);
+        if (!ec) {
+            // file_clock epoch is unspecified; measure the delta against now()
+            const auto sys_now = std::chrono::system_clock::now();
+            const auto ft_now = std::filesystem::file_time_type::clock::now();
+            const auto sys_wt = sys_now - (ft_now - wt);
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                sys_wt.time_since_epoch()).count();
+            latest = std::max(latest, ms);
+        }
+    }
+    if (modified_ms) {
+        *modified_ms = latest;
+    }
+    return total;
+}
+
+// deterministic placeholder digest in the sha256:<64 hex> shape; the GGUF files
+// are too large to hash per request and harnesses do not verify it
+static std::string ollama_digest(const ollama_model_entry & e) {
+    std::string seed = e.name;
+    for (const auto & f : e.files) {
+        seed += "|" + f;
+    }
+    uint64_t h1 = 1469598103934665603ULL, h2 = 1099511628211ULL;
+    for (unsigned char c : seed) {
+        h1 = (h1 ^ c) * 1099511628211ULL;
+        h2 = (h2 + c) * 1469598103934665603ULL;
+    }
+    std::ostringstream ss;
+    ss << "sha256:" << std::hex << std::setfill('0')
+       << std::setw(16) << h1 << std::setw(16) << h2
+       << std::setw(16) << (h1 ^ h2) << std::setw(16) << (h1 + h2);
+    return ss.str();
+}
+
+// derive family / parameter_size / quantization_level from the GGUF file name,
+// e.g. Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf -> qwen4 / 35B-A3B / IQ4_XS
+static json ollama_details(const ollama_model_entry & e) {
+    std::string base;
+    if (!e.files.empty()) {
+        base = std::filesystem::path(e.files.front()).filename().string();
+    } else {
+        base = e.name;
+    }
+    if (base.size() > 5 && base.compare(base.size() - 5, 5, ".gguf") == 0) {
+        base.resize(base.size() - 5);
+    }
+    // strip the "-0000X-of-0000Y" shard suffix
+    const size_t of_pos = base.rfind("-of-");
+    if (of_pos != std::string::npos && of_pos > 0) {
+        const size_t dash = base.rfind('-', of_pos - 1);
+        if (dash != std::string::npos) {
+            base = base.substr(0, dash);
+        }
+    }
+
+    std::vector<std::string> tokens;
+    std::stringstream ss(base);
+    std::string tok;
+    while (std::getline(ss, tok, '-')) {
+        if (!tok.empty()) {
+            tokens.push_back(tok);
+        }
+    }
+
+    auto is_param_token = [](const std::string & t) {
+        // "35B", "A3B", "1.5B", ...
+        if (t.empty() || t.back() != 'B') {
+            return false;
+        }
+        size_t i = 0;
+        if (t[0] == 'A') {
+            i = 1;
+        }
+        bool digit = false;
+        for (; i < t.size() - 1; ++i) {
+            if (std::isdigit((unsigned char) t[i])) {
+                digit = true;
+            } else if (t[i] != '.') {
+                return false;
+            }
+        }
+        return digit;
+    };
+
+    size_t param_begin = tokens.size(), param_end = tokens.size();
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        if (is_param_token(tokens[i])) {
+            param_begin = i;
+            param_end = i + 1;
+            while (param_end < tokens.size() && is_param_token(tokens[param_end])) {
+                ++param_end;
+            }
+            break;
+        }
+    }
+
+    std::string family, parameter_size, quantization_level;
+    if (param_begin < tokens.size()) {
+        for (size_t i = 0; i < param_begin; ++i) {
+            if (!family.empty()) family += "-";
+            family += tokens[i];
+        }
+        for (size_t i = param_begin; i < param_end; ++i) {
+            if (!parameter_size.empty()) parameter_size += "-";
+            parameter_size += tokens[i];
+        }
+        for (size_t i = param_end; i < tokens.size(); ++i) {
+            // drop the common unsloth dynamic-quant marker
+            if (tokens[i] == "UD") {
+                continue;
+            }
+            if (!quantization_level.empty()) quantization_level += "-";
+            quantization_level += tokens[i];
+        }
+    }
+    for (auto & c : family) {
+        c = (char) std::tolower((unsigned char) c);
+    }
+    if (family.empty()) {
+        family = "unknown";
+    }
+
+    return json {
+        {"format",             "gguf"},
+        {"family",             family},
+        {"parameter_size",     parameter_size},
+        {"quantization_level", quantization_level},
+    };
+}
+
+static json ollama_entry_json(const ollama_model_entry & e, bool include_status) {
+    int64_t modified_ms = 0;
+    const uint64_t size = ollama_files_size(e.files, &modified_ms);
+    std::string modified_at;
+    if (modified_ms > 0) {
+        const auto modified_tp = std::chrono::system_clock::time_point(
+            std::chrono::milliseconds(modified_ms));
+        const std::time_t tt = std::chrono::system_clock::to_time_t(modified_tp);
+        char buf[32];
+        std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", std::gmtime(&tt));
+        modified_at = buf;
+    }
+    json entry = json {
+        {"name",       e.name},
+        {"model",      e.name},
+        {"modified_at", modified_at},
+        {"size",       size},
+        {"digest",     ollama_digest(e)},
+        {"details",    ollama_details(e)},
+    };
+    if (include_status) {
+        entry["status"] = e.status;
+    }
+    return entry;
+}
+
+// scalar GGUF metadata as an Ollama "model_info" object, plus the chat template
+static json ollama_gguf_metadata(const std::string & path, std::string * chat_template, std::string * arch) {
+    json info = json::object();
+    if (chat_template) {
+        chat_template->clear();
+    }
+    if (arch) {
+        arch->clear();
+    }
+    if (path.empty()) {
+        return info;
+    }
+    struct gguf_init_params gp { true, nullptr };
+    struct gguf_context * ctx = gguf_init_from_file(path.c_str(), gp);
+    if (!ctx) {
+        return info;
+    }
+    const int64_t n_kv = gguf_get_n_kv(ctx);
+    for (int64_t i = 0; i < n_kv; ++i) {
+        const char * key = gguf_get_key(ctx, i);
+        if (!key) {
+            continue;
+        }
+        const std::string k = key;
+        if (k == "tokenizer.chat_template") {
+            if (chat_template && gguf_get_kv_type(ctx, i) == GGUF_TYPE_STRING) {
+                *chat_template = gguf_get_val_str(ctx, i);
+            }
+            continue; // kept out of model_info, it is reported as "template"
+        }
+        if (k == "general.architecture" && gguf_get_kv_type(ctx, i) == GGUF_TYPE_STRING) {
+            if (arch) {
+                *arch = gguf_get_val_str(ctx, i);
+            }
+        }
+        json v;
+        switch (gguf_get_kv_type(ctx, i)) {
+            case GGUF_TYPE_UINT8:    v = (uint64_t) gguf_get_val_u8(ctx, i); break;
+            case GGUF_TYPE_UINT16:   v = (uint64_t) gguf_get_val_u16(ctx, i); break;
+            case GGUF_TYPE_UINT32:   v = (uint64_t) gguf_get_val_u32(ctx, i); break;
+            case GGUF_TYPE_UINT64:   v = (uint64_t) gguf_get_val_u64(ctx, i); break;
+            case GGUF_TYPE_INT8:     v = (int64_t) gguf_get_val_i8(ctx, i); break;
+            case GGUF_TYPE_INT16:    v = (int64_t) gguf_get_val_i16(ctx, i); break;
+            case GGUF_TYPE_INT32:    v = (int64_t) gguf_get_val_i32(ctx, i); break;
+            case GGUF_TYPE_INT64:    v = (int64_t) gguf_get_val_i64(ctx, i); break;
+            case GGUF_TYPE_FLOAT32:  v = (double) gguf_get_val_f32(ctx, i); break;
+            case GGUF_TYPE_FLOAT64:  v = gguf_get_val_f64(ctx, i); break;
+            case GGUF_TYPE_BOOL:     v = gguf_get_val_bool(ctx, i); break;
+            case GGUF_TYPE_STRING:   v = gguf_get_val_str(ctx, i); break;
+            default:                 continue; // arrays are skipped
+        }
+        info[k] = std::move(v);
+    }
+    gguf_free(ctx);
+    return info;
+}
+
+// router mode: build an entry from the model registry metadata
+static ollama_model_entry ollama_entry_from_meta(const server_model_meta & meta) {
+    ollama_model_entry e;
+    e.name   = meta.name;
+    e.status = server_model_status_to_string(meta.status);
+
+    std::string model;
+    if (meta.preset.get_option("LLAMA_ARG_MODEL", model) && !model.empty()) {
+        e.files.push_back(model);
+        e.shard1 = model;
+    }
+    std::string shards;
+    if (meta.preset.get_option("LLAMA_ARG_SHARD", shards) && !shards.empty()) {
+        for (auto & s : string_split<std::string>(shards, ',')) {
+            s = string_strip(s);
+            if (!s.empty()) {
+                e.files.push_back(s);
+            }
+        }
+    }
+
+    if (meta.memory.effective.has_value()) {
+        uint64_t vram = 0;
+        for (const auto & d : meta.memory.effective->devices) {
+            if (d.kind == "device" && d.name != "Host") {
+                vram += d.self();
+            }
+        }
+        e.size_vram = vram;
+        e.size_vram_known = true;
+    }
+    e.preset = meta.preset;
+    e.has_preset = true;
+    return e;
+}
+
+// single-model mode: build an entry from the server params
+static ollama_model_entry ollama_entry_from_params(const common_params & params, const std::string & status) {
+    ollama_model_entry e;
+    e.name   = params.model.get_name();
+    e.status = status;
+    e.files  = params.model.get_paths();
+    if (!e.files.empty()) {
+        e.shard1 = e.files.front();
+    }
+    return e;
+}
+
+// preset options that describe the model files or routing, not generation parameters
+static bool ollama_is_model_option(const common_arg & opt) {
+    static const std::set<std::string> skip_env = {
+        "LLAMA_ARG_MODEL", "LLAMA_ARG_SHARD", "LLAMA_ARG_MODEL_URL", "LLAMA_ARG_HF_REPO",
+        "LLAMA_ARG_HF_FILE", "LLAMA_ARG_MMPROJ", "LLAMA_ARG_MMPROJ_URL", "LLAMA_ARG_MMPROJ_AUTO",
+        "LLAMA_ARG_ALIAS", "LLAMA_ARG_TAGS", "LLAMA_ARG_HOST", "LLAMA_ARG_PORT",
+        "LLAMA_ARG_NO_MMPROJ", "LLAMA_ARG_SPEC_DRAFT_MODEL", "LLAMA_ARG_SPEC_DRAFT_HF_REPO",
+        "LLAMA_ARG_SPEC_TYPE", "LLAMA_ARG_JINJA",
+    };
+    for (const auto & env : opt.get_env()) {
+        if (skip_env.count(env)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Ollama /api/show response for one discovered model
+static json ollama_show_json(const ollama_model_entry & e) {
+    std::string chat_template, arch;
+    const json model_info = ollama_gguf_metadata(e.shard1, &chat_template, &arch);
+
+    std::string modelfile = "FROM " + (e.shard1.empty() ? e.name : e.shard1) + "\n";
+    std::string parameters;
+    if (e.has_preset) {
+        for (const auto & [opt, value] : e.preset.options) {
+            if (opt.is_preset_only || opt.args.empty() || ollama_is_model_option(opt)) {
+                continue;
+            }
+            std::string key = opt.args.back();
+            while (!key.empty() && key.front() == '-') {
+                key.erase(key.begin());
+            }
+            modelfile += "PARAMETER " + key + " " + value + "\n";
+            parameters += key + " " + value + "\n";
+        }
+    }
+
+    json details = ollama_details(e);
+    details["parent_model"] = "";
+    details["family"] = arch.empty() ? details.value("family", "") : arch;
+
+    return json {
+        {"modelfile",   modelfile},
+        {"parameters",  parameters},
+        {"template",    chat_template},
+        {"details",     details},
+        {"model_info",  model_info},
+        {"capabilities", json::array({"completion", "tools", "thinking"})},
+    };
+}
+
+// register the /api/* routes; list_fn returns the model entries, show_fn resolves one by name
+static void server_register_ollama_routes(
+        server_http_context & ctx_http,
+        const std::function<std::vector<ollama_model_entry>()> & list_fn,
+        const std::function<std::optional<ollama_model_entry>(const std::string &)> & get_fn,
+        const std::function<json(const ollama_model_entry &)> & show_fn) {
+    ctx_http.get("/api/version", ex_wrapper([](const server_http_req &) {
+        auto res = std::make_unique<server_http_res>();
+        res->status = 200;
+        res->data = safe_json_to_str({{"version", "0.12.0-betelgeuse"}});
+        return res;
+    }));
+
+    ctx_http.get("/api/tags", ex_wrapper([list_fn](const server_http_req &) {
+        auto res = std::make_unique<server_http_res>();
+        json models = json::array();
+        for (const auto & e : list_fn()) {
+            models.push_back(ollama_entry_json(e, false));
+        }
+        res->status = 200;
+        res->data = safe_json_to_str({{"models", models}});
+        return res;
+    }));
+
+    ctx_http.get("/api/models", ex_wrapper([list_fn](const server_http_req &) {
+        auto res = std::make_unique<server_http_res>();
+        json models = json::array();
+        for (const auto & e : list_fn()) {
+            models.push_back(ollama_entry_json(e, true));
+        }
+        res->status = 200;
+        res->data = safe_json_to_str({{"models", models}});
+        return res;
+    }));
+
+    ctx_http.get("/api/ps", ex_wrapper([list_fn](const server_http_req &) {
+        auto res = std::make_unique<server_http_res>();
+        json models = json::array();
+        for (const auto & e : list_fn()) {
+            if (e.status != "loaded" && e.status != "sleeping") {
+                continue;
+            }
+            json entry = ollama_entry_json(e, false);
+            entry["expires_at"] = "";
+            if (e.size_vram_known) {
+                entry["size_vram"] = e.size_vram;
+            }
+            models.push_back(std::move(entry));
+        }
+        res->status = 200;
+        res->data = safe_json_to_str({{"models", models}});
+        return res;
+    }));
+
+    ctx_http.post("/api/show", ex_wrapper([get_fn, show_fn](const server_http_req & req) {
+        auto res = std::make_unique<server_http_res>();
+        json body = json::parse(req.body);
+        std::string name = json_value(body, "name", json_value(body, "model", std::string()));
+        if (name.empty()) {
+            res->status = 400;
+            res->data = safe_json_to_str({{"error", "missing model name"}});
+            return res;
+        }
+        auto entry = get_fn(name);
+        if (!entry.has_value()) {
+            res->status = 404;
+            res->data = safe_json_to_str({{"error", "model not found: " + name}});
+            return res;
+        }
+        res->status = 200;
+        res->data = safe_json_to_str(show_fn(*entry));
+        return res;
+    }));
+}
+
+//
 // router
 //
 
@@ -599,6 +1023,27 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
         models_routes->router_stream_get,
         models_routes->router_streams_lookup,
         models_routes->router_stream_delete);
+
+    // Ollama-compatible discovery API backed by the model registry
+    server_register_ollama_routes(ctx_http,
+        [&models_routes]() {
+            std::vector<ollama_model_entry> out;
+            for (const auto & meta : models_routes->models.get_all_meta()) {
+                if (meta.hidden || meta.status == SERVER_MODEL_STATUS_INCOMPLETE) {
+                    continue;
+                }
+                out.push_back(ollama_entry_from_meta(meta));
+            }
+            return out;
+        },
+        [&models_routes](const std::string & name) -> std::optional<ollama_model_entry> {
+            auto meta = models_routes->models.get_meta(name);
+            if (!meta.has_value() || meta->hidden || meta->status == SERVER_MODEL_STATUS_INCOMPLETE) {
+                return std::nullopt;
+            }
+            return ollama_entry_from_meta(*meta);
+        },
+        [](const ollama_model_entry & e) { return ollama_show_json(e); });
 
     if (!server_setup_features(ctx_http, params, mcp_mgr, tools, SERVER_ROLE_ROUTER)) {
         return 1;
@@ -708,6 +1153,32 @@ static int server_run_instance(common_params & params, server_role & role, commo
         server_stream_make_get_handler(),
         server_stream_make_lookup_handler(),
         server_stream_make_delete_handler());
+
+    // Ollama-compatible discovery API for the single loaded model
+    const bool has_model = !params.model.path.empty()
+                        || !params.model.url.empty()
+                        || !params.model.hf_repo.empty()
+                        || !params.model.docker_repo.empty();
+    if (has_model) {
+        server_register_ollama_routes(ctx_http,
+            [&params, &ctx_server]() {
+                std::vector<ollama_model_entry> out;
+                const std::string status = ctx_server.get_llama_context() ? "loaded" : "loading";
+                out.push_back(ollama_entry_from_params(params, status));
+                return out;
+            },
+            [&params, &ctx_server](const std::string & name) -> std::optional<ollama_model_entry> {
+                const std::string model_name = params.model.get_name();
+                const bool match = name.empty() || name == model_name || params.model_alias.count(name) > 0;
+                if (!match) {
+                    return std::nullopt;
+                }
+                const std::string status = ctx_server.get_llama_context() ? "loaded" : "loading";
+                return ollama_entry_from_params(params, status);
+            },
+            [](const ollama_model_entry & e) { return ollama_show_json(e); });
+    }
+
     if (!managed) {
         ctx_http.get("/models/sse", ex_wrapper(sse.make_handler([&sse_stopping]() {
             return sse_stopping.load(std::memory_order_relaxed);

@@ -240,6 +240,18 @@ json result_prompt_progress::to_json() const {
     };
 }
 
+// assign the next sequence_number to every event of a /v1/responses SSE batch
+static void oai_resp_stamp_sequence(std::vector<json> & events, const std::shared_ptr<int64_t> & seq) {
+    if (!seq) {
+        return;
+    }
+    for (auto & ev : events) {
+        if (ev.contains("data") && ev.at("data").is_object()) {
+            ev.at("data")["sequence_number"] = (*seq)++;
+        }
+    }
+}
+
 static inline std::string stop_type_to_str(stop_type type) {
     switch (type) {
         case STOP_TYPE_EOS:   return "eos";
@@ -569,6 +581,7 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp() {
     }
 
     std::time_t t = std::time(0);
+    const bool incomplete = stop == STOP_TYPE_LIMIT;
     json res = {
         {"completed_at", t},
         {"created_at",   t},
@@ -576,7 +589,7 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp() {
         {"model",        oaicompat_model},
         {"object",       "response"},
         {"output",       output},
-        {"status",       "completed"},
+        {"status",       incomplete ? "incomplete" : "completed"},
         {"usage",        json {
             {"input_tokens",  n_prompt_tokens},
             {"output_tokens", n_decoded},
@@ -584,6 +597,9 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp() {
             {"input_tokens_details", json { {"cached_tokens", n_prompt_tokens_cache} }},
         }},
     };
+    if (incomplete) {
+        res["incomplete_details"] = json { {"reason", "max_output_tokens"} };
+    }
 
     return res;
 }
@@ -605,6 +621,17 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp_stream() {
             }})},
             {"encrypted_content", ""},
         };
+
+        server_sent_events.push_back(json {
+            {"event", "response.reasoning_text.done"},
+            {"data", json {
+                {"type",          "response.reasoning_text.done"},
+                {"item_id",       oai_resp_reasoning_id},
+                {"output_index",  item_output_index},
+                {"content_index", 0},
+                {"text",          oaicompat_msg.reasoning_content}
+            }}
+        });
 
         server_sent_events.push_back(json {
             {"event", "response.output_item.done"},
@@ -688,24 +715,30 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp_stream() {
     }
 
     std::time_t t = std::time(0);
+    const bool incomplete = stop == STOP_TYPE_LIMIT;
+    const char * final_event = incomplete ? "response.incomplete" : "response.completed";
+    json final_response = json {
+        {"id",         oai_resp_id},
+        {"object",     "response"},
+        {"created_at", t},
+        {"status",     incomplete ? "incomplete" : "completed"},
+        {"model",      oaicompat_model},
+        {"output",     output},
+        {"usage",      json {
+            {"input_tokens",  n_prompt_tokens},
+            {"output_tokens", n_decoded},
+            {"total_tokens",  n_decoded + n_prompt_tokens},
+            {"input_tokens_details", json { {"cached_tokens", n_prompt_tokens_cache} }},
+        }}
+    };
+    if (incomplete) {
+        final_response["incomplete_details"] = json { {"reason", "max_output_tokens"} };
+    }
     server_sent_events.push_back(json {
-        {"event", "response.completed"},
+        {"event", final_event},
         {"data", json {
-            {"type", "response.completed"},
-            {"response", json {
-                {"id",         oai_resp_id},
-                {"object",     "response"},
-                {"created_at", t},
-                {"status",     "completed"},
-                {"model",      oaicompat_model},
-                {"output",     output},
-                {"usage",      json {
-                    {"input_tokens",  n_prompt_tokens},
-                    {"output_tokens", n_decoded},
-                    {"total_tokens",  n_decoded + n_prompt_tokens},
-                    {"input_tokens_details", json { {"cached_tokens", n_prompt_tokens_cache} }},
-                }}
-            }},
+            {"type",     final_event},
+            {"response", final_response},
         }}
     });
 
@@ -713,6 +746,7 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp_stream() {
         server_sent_events.back().at("data")["timings"] = stats.to_json();
     }
 
+    oai_resp_stamp_sequence(server_sent_events, oai_resp_seq);
     return server_sent_events;
 }
 
@@ -1012,6 +1046,7 @@ void server_task_result_cmpl_partial::update(task_result_state & state) {
     oai_resp_reasoning_id  = state.oai_resp_reasoning_id;
     oai_resp_message_id    = state.oai_resp_message_id;
     oai_resp_fc_id         = state.oai_resp_fc_id;
+    oai_resp_seq           = state.oai_resp_seq;
 
     // track if the accumulated message has any reasoning content
     anthropic_has_reasoning = !state.chat_msg.reasoning_content.empty();
@@ -1331,6 +1366,7 @@ json server_task_result_cmpl_partial::to_json_oaicompat_resp() {
         }
     }
 
+    oai_resp_stamp_sequence(events, oai_resp_seq);
     return events;
 }
 

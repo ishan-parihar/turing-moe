@@ -157,6 +157,10 @@ struct task_result_state {
     const std::string oai_resp_message_id;
     std::string oai_resp_fc_id; // function call ID for current args delta
 
+    // monotonically increasing sequence_number of the /v1/responses SSE events,
+    // shared with the results so every emitted event gets the next value
+    std::shared_ptr<int64_t> oai_resp_seq = std::make_shared<int64_t>(0);
+
     task_result_state(common_chat_session session = {});
 
     // parse partial tool calls and update the internal state
@@ -465,6 +469,7 @@ struct server_task_result_cmpl_final : server_task_result {
     std::string oai_resp_id;
     std::string oai_resp_reasoning_id;
     std::string oai_resp_message_id;
+    std::shared_ptr<int64_t> oai_resp_seq; // set by update()
 
     virtual bool is_stop() override {
         return true; // in stream mode, final responses are considered stop
@@ -479,6 +484,7 @@ struct server_task_result_cmpl_final : server_task_result {
         oai_resp_id = state.oai_resp_id;
         oai_resp_reasoning_id = state.oai_resp_reasoning_id;
         oai_resp_message_id = state.oai_resp_message_id;
+        oai_resp_seq = state.oai_resp_seq;
     }
 
     json to_json_non_oaicompat();
@@ -537,6 +543,7 @@ struct server_task_result_cmpl_partial : server_task_result {
     std::string oai_resp_reasoning_id;
     std::string oai_resp_message_id;
     std::string oai_resp_fc_id;
+    std::shared_ptr<int64_t> oai_resp_seq; // set by update()
 
     // for Anthropic API: track if any reasoning content has been generated
     bool anthropic_has_reasoning = false;
