@@ -790,8 +790,11 @@ __global__ void dequantize_nvfp4_cells(const uint8_t * packed, uint16_t * dst,
 
 selection plan(const int32_t * ids, size_t count, uint32_t cells, uint32_t tile_rows) {
     if (count && !ids) throw std::invalid_argument("missing QSA selection");
-    if (!tile_rows || tile_rows > INT32_MAX || count > 32u*2304u) {
-        throw std::invalid_argument("QSA selection exceeds the configured tile");
+    // count is tokens x selected cells per token (indexer_top_k can be 2048);
+    // the union itself is still bounded by cells/tile_rows below
+    if (!tile_rows || tile_rows > INT32_MAX || count > 4u*1024u*1024u) {
+        throw std::invalid_argument("QSA selection exceeds the configured tile: count=" + std::to_string(count) +
+                " cells=" + std::to_string(cells) + " tile=" + std::to_string(tile_rows));
     }
     selection out;
     out.cells.reserve(count);
@@ -802,7 +805,8 @@ selection plan(const int32_t * ids, size_t count, uint32_t cells, uint32_t tile_
     }
     std::sort(out.cells.begin(), out.cells.end());
     out.cells.erase(std::unique(out.cells.begin(), out.cells.end()), out.cells.end());
-    if (out.cells.size() > tile_rows) throw std::invalid_argument("QSA selection exceeds the configured tile");
+    if (out.cells.size() > tile_rows) throw std::invalid_argument("QSA selection exceeds the configured tile: unique=" +
+            std::to_string(out.cells.size()) + " cells=" + std::to_string(cells) + " tile=" + std::to_string(tile_rows));
     out.local.resize(count, -1);
     for (size_t i = 0; i < count; ++i) {
         if (ids[i] >= 0) {
