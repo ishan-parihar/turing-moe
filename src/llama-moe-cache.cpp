@@ -420,14 +420,13 @@ moe_fetch_policy::moe_fetch_policy(bool enabled, double b_dram_gbs, double b_pci
 }
 
 moe_fetch_decision moe_fetch_policy::decide(int64_t n_tokens, int64_t n_expert_used, int64_t n_miss,
-        double expert_bytes, double expert_params, double cpu_ceiling,
+        int64_t n_selected, double expert_bytes, double expert_params, double cpu_ceiling,
         bool cpu_allowed, bool pager_miss_source, double evict_cost_s) const {
     moe_fetch_decision d;
     if (n_miss <= 0 || expert_bytes <= 0.0) {
         return d;
     }
     const moe_batch_class cls = batch_class(n_tokens);
-    const double miss_bytes = (double) n_miss*expert_bytes;
     const double b_dram  = b_dram_*1e9;
     const double b_pcie  = b_pcie_gbs()*1e9;
     const double b_nvme  = b_nvme_*1e9;
@@ -445,11 +444,14 @@ moe_fetch_decision moe_fetch_policy::decide(int64_t n_tokens, int64_t n_expert_u
     d.t_dma_s  = n_miss*c_dma;
     d.t_nvme_s = pager_miss_source ? n_miss*c_nvme : 0.0;
     // uncached host path: RAM weights pay DRAM or CPU FLOPs; pager-backed weights
-    // still pay the NVMe fetch plus a full unexposed PCIe transfer to the GPU
+    // still pay the NVMe fetch plus a full unexposed PCIe transfer to the GPU.
+    // Bypassing the cache sends every selected expert through this path, hits
+    // included, so it is charged for n_selected, not only for the misses
+    const double n_sel = n_selected > 0 ? (double) n_selected : (double) n_miss;
     if (pager_miss_source) {
-        d.t_host_s = n_miss*(expert_bytes/b_nvme + expert_bytes/b_pcie);
+        d.t_host_s = n_sel*(expert_bytes/b_nvme + expert_bytes/b_pcie);
     } else {
-        d.t_host_s = std::max(miss_bytes/b_dram, (double) n_tokens*n_expert_used*2.0*expert_params/flops);
+        d.t_host_s = std::max(n_sel*expert_bytes/b_dram, (double) n_tokens*n_expert_used*2.0*expert_params/flops);
     }
 
     if (!enabled_) {
@@ -2239,7 +2241,20 @@ struct llama_moe_cache::impl {
                 return nullptr; // plan() cannot hold more unique experts than slots
             }
             const bool cpu_ok = layers[il].cpu_map != nullptr;
-            const auto dec = breakeven.decide(n_tokens, n_expert_used, miss_ub,
+            // resident VRAM hits stay on the GPU whichever way this decides, so
+            // the miss count is scaled by the observed hit rate; bypassing the
+            // cache would send every selected expert through the host path
+            const stats & st = n_tokens <= 8 ? stats_small : stats_large;
+            const uint64_t st_total = st.hits + st.misses;
+            double hit_rate = 0.0;
+            if (st_total > 0) {
+                hit_rate = (double) st.hits/st_total;
+            } else if (l.cold_count > 0 && l.cold_count < l.slot_map->ne[1]) {
+                // before the first lookup the permanently resident share is the prior
+                hit_rate = 1.0 - (double) l.cold_count/l.slot_map->ne[1];
+            }
+            const int64_t n_miss_est = (int64_t) std::ceil(miss_ub*(1.0 - hit_rate));
+            const auto dec = breakeven.decide(n_tokens, n_expert_used, n_miss_est, uniq_ub,
                     g.expert_bytes, g.expert_params, cpu_share, cpu_ok,
 #if defined(__linux__) && defined(GGML_USE_CUDA)
                     pager != nullptr,
@@ -2707,7 +2722,7 @@ struct llama_moe_cache::impl {
                         n_miss_est++;
                     }
                 }
-                const auto dec = breakeven.decide(n_tokens, n_used, n_miss_est,
+                const auto dec = breakeven.decide(n_tokens, n_used, n_miss_est, n_miss_est,
                         g.expert_bytes, g.expert_params, cpu_share, true,
 #if defined(__linux__) && defined(GGML_USE_CUDA)
                         pager != nullptr,

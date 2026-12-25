@@ -109,10 +109,13 @@ public:
 
     // decide() is const: the hysteresis is stateless, a challenger must beat the
     // incumbent cost by `hysteresis` to flip the admission decision.
-    // n_miss is the estimated number of unique missed experts, expert_bytes the
-    // per-expert bytes incl. scales, expert_params the per-expert weights.
+    // n_miss is the estimated number of unique missed experts, n_selected the
+    // estimated number of unique selected experts: the uncached host path pays
+    // for every selection, resident hits included, while the cache fill path
+    // only pays for misses. expert_bytes is the per-expert bytes incl. scales,
+    // expert_params the per-expert weights.
     moe_fetch_decision decide(int64_t n_tokens, int64_t n_expert_used, int64_t n_miss,
-            double expert_bytes, double expert_params, double cpu_ceiling,
+            int64_t n_selected, double expert_bytes, double expert_params, double cpu_ceiling,
             bool cpu_allowed, bool pager_miss_source, double evict_cost_s) const;
 
     // realized upload bandwidth EWMA (bytes issued per second)
