@@ -404,6 +404,8 @@ set_tests_properties(test-output-ids-resize PROPERTIES
     FIXTURES_REQUIRED generate-models
     SKIP_RETURN_CODE 77
 )
+llama_build_and_test(test-sm75-p2-bench.cpp LINK ggml LABEL backend)
+set_tests_properties(test-sm75-p2-bench PROPERTIES SKIP_RETURN_CODE 77)
 llama_build_and_test(test-sleep.cpp LINK ggml)
 llama_build_and_test(test-backend-sched.cpp LINK ggml)
 

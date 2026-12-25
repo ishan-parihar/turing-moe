@@ -2270,6 +2270,17 @@ static void ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
         compute_type = GGML_TYPE_F32;
     }
 
+    // Turing (sm_75) has no BF16 tensor cores, so BF16 weights take the FP32
+    // path above. BEL_BF16_F16_TC=1 opts into the FP16 tensor-core path
+    // (cublas converts BF16->FP16 per call, FP32 accumulate). Not
+    // bit-exact vs the FP32 path; disabled by default.
+    if (compute_type == GGML_TYPE_F32 && src0->type == GGML_TYPE_BF16 &&
+            prec != GGML_PREC_BF16 &&
+            GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_TURING && cc < GGML_CUDA_CC_AMPERE &&
+            getenv("BEL_BF16_F16_TC") != nullptr && getenv("BEL_BF16_F16_TC")[0] == '1') {
+        compute_type = GGML_TYPE_F16;
+    }
+
     const char * env_c = getenv("GGML_CUDA_CUBLAS_COMPUTE_TYPE");
     if (env_c != nullptr) {
         std::string env_cpp = env_c;
