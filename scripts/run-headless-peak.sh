@@ -15,7 +15,7 @@
 # Env overrides:
 #   PORT=8080  CTX=32768  KV_HOST_MIB=3072  KV_HOT_MIB=96
 #   PIN_MIB=4096  THREADS=12  CPU_RANGE=0-11
-#   MIN_FREE_MIB=6500  CACHE_HEADROOM_MIB=1800  MODEL_DIR=/path/to/UD-IQ4_XS
+#   MIN_FREE_MIB=6500  CACHE_HEADROOM_MIB=1800  MODEL_DIR=/path/to/qwen4
 #   LAYOUT=/path/to/qwen4_coding_layout.bin
 set -euo pipefail
 
@@ -33,7 +33,7 @@ for a in "$@"; do
     esac
 done
 
-MODEL_DIR="${MODEL_DIR:-/home/ishanp/models/qwen4/UD-IQ4_XS}"
+MODEL_DIR="${MODEL_DIR:-/home/ishanp/models/qwen4}"
 SHARD1=$(ls "$MODEL_DIR"/*-00001-of-00002.gguf 2>/dev/null | head -1 || true)
 SHARD2=$(ls "$MODEL_DIR"/*-00002-of-00002.gguf 2>/dev/null | head -1 || true)
 [ -n "${SHARD1:-}" ] && [ -f "$SHARD1" ] || { echo "shard1 not found under $MODEL_DIR"; exit 1; }
@@ -69,6 +69,12 @@ MAX_CACHE=$(( VF - 3500 - SAFETY_MIB ))
 [ "$MAX_CACHE" -gt 0 ] && [ "$CACHE_MIB" -gt "$MAX_CACHE" ] && CACHE_MIB=$MAX_CACHE
 [ "$CACHE_MIB" -lt 512 ] && { echo "REFUSING: computed moe-cache ${CACHE_MIB} MiB too small."; exit 1; }
 
+# 128K ctx needs a small moe-cache: large pp buffers OOM at 128K (verified).
+if [ "$CTX" -ge 131072 ] && [ "$CACHE_MIB" -gt 1024 ]; then
+    echo "WARNING: CTX=${CTX} >= 131072; capping auto moe-cache ${CACHE_MIB} -> 1024 to avoid the 128K pp-buffer OOM." >&2
+    CACHE_MIB=1024
+fi
+
 # Pin 8192 MiB only if host has the headroom, else 4096.
 PIN_MIB="${PIN_MIB:-auto}"
 if [ "$PIN_MIB" = "auto" ]; then
@@ -99,8 +105,12 @@ EXTRA_ARGS=()
 if [ "$WITH_MTP" = "1" ]; then
     EXTRA_ARGS+=(--spec-type draft-mtp --spec-draft-n-max 2)
 fi
-if [ "$WITH_LAYOUT" = "1" ] && [ -n "${LAYOUT:-}" ] && [ -f "$LAYOUT" ]; then
-    export BEL_EXPERT_LAYOUT="$LAYOUT" BEL_EXPERT_PULL=1
+if [ "$WITH_LAYOUT" = "1" ]; then
+    if [ -n "${LAYOUT:-}" ] && [ -f "$LAYOUT" ]; then
+        export BEL_EXPERT_LAYOUT="$LAYOUT" BEL_EXPERT_PULL=1
+    else
+        echo "WARNING: --with-layout given but LAYOUT is unset or not a file (${LAYOUT:-<unset>}); layout disabled." >&2
+    fi
 fi
 
 # draft-mtp requires -b 2048 -ub 512 (common/speculative.cpp:2158 assert).

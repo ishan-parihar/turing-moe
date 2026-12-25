@@ -8,19 +8,26 @@
 # paged BasinKV host store (-kvo -kvu, --kv-host-mib) if you want host offload.
 #
 # Defaults: -np 4, -c 32768 (8K tokens per slot), serialized prefill,
-# KV admission check (oversized prompts get HTTP 429 + Retry-After).
+# KV admission check. Oversized per-slot prompts are rejected with
+# HTTP 400 exceed_context_size_error; HTTP 429 + Retry-After only fires
+# on KV-pool reserve exhaustion.
+#
+# KV modes vs EXEC-11 arms: default KV_TYPE=q4_0 mirrors arm S3
+# (4x q4_0 slots). USE_QSA_HOST=1 enables the unified paged BasinKV host
+# store (-kvo -kvu); with KV_TYPE=nvfp4 that reproduces arm S1
+# (~18-20 tok/s aggregate across 4 slots).
 #
 # Env overrides:
 #   PORT=8080  CTX=32768  NP=4  CACHE_MIB=1024  PIN_MIB=2048
 #   KV_TYPE=q4_0 (q4_0|nvfp4)  USE_QSA_HOST=0|1  KV_HOST_MIB=2048  KV_HOT_MIB=96
-#   THREADS=12  CPU_RANGE=0-11  MODEL_DIR=/path/to/UD-IQ4_XS
+#   THREADS=12  CPU_RANGE=0-11  MODEL_DIR=/path/to/qwen4
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export LD_LIBRARY_PATH="$REPO/build/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 BIN="$REPO/build/bin/bel-server"
 
-MODEL_DIR="${MODEL_DIR:-/home/ishanp/models/qwen4/UD-IQ4_XS}"
+MODEL_DIR="${MODEL_DIR:-/home/ishanp/models/qwen4}"
 SHARD1=$(ls "$MODEL_DIR"/*-00001-of-00002.gguf 2>/dev/null | head -1 || true)
 SHARD2=$(ls "$MODEL_DIR"/*-00002-of-00002.gguf 2>/dev/null | head -1 || true)
 [ -n "${SHARD1:-}" ] && [ -f "$SHARD1" ] || { echo "shard1 not found under $MODEL_DIR"; exit 1; }

@@ -15,7 +15,7 @@
 # Env overrides:
 #   PORT=8080  CTX=8192  KV_HOST_MIB=1024  KV_HOT_MIB=96
 #   MOE_CACHE_MIB=1536  PIN_MIB=2048  THREADS=12
-#   MODEL_DIR=/path/to/UD-IQ4_XS   (expects *-00001-of-00002.gguf + *-00002-of-00002.gguf)
+#   MODEL_DIR=/path/to/qwen4   (flat dir of *-00001-of-00002.gguf + *-00002-of-00002.gguf)
 #   NO_MOE_CACHE_SHARE=1 to restore cpu-share default (default is share=0, bench-validated)
 set -euo pipefail
 
@@ -23,7 +23,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export LD_LIBRARY_PATH="$REPO/build/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 BIN="$REPO/build/bin/bel-server"
 
-MODEL_DIR="${MODEL_DIR:-/home/ishanp/models/qwen4/UD-IQ4_XS}"
+MODEL_DIR="${MODEL_DIR:-/home/ishanp/models/qwen4}"
 SHARD1="${MODEL_DIR}/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
 SHARD2="${MODEL_DIR}/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf"
 if [ ! -f "$SHARD1" ] || [ ! -f "$SHARD2" ]; then
@@ -44,6 +44,12 @@ THREADS="${THREADS:-12}"
 CPU_RANGE="${CPU_RANGE:-0-11}"
 SHARE_FLAG="--moe-cache-cpu-share 0"
 [ "${NO_MOE_CACHE_SHARE:-0}" = "1" ] && SHARE_FLAG=""
+
+# 128K ctx needs a small moe-cache: large pp buffers OOM at 128K (verified).
+if [ "$CTX" -ge 131072 ] && [ "$MOE_CACHE_MIB" -gt 1024 ]; then
+    echo "WARNING: CTX=${CTX} >= 131072; capping MOE_CACHE_MIB ${MOE_CACHE_MIB} -> 1024 to avoid the 128K pp-buffer OOM." >&2
+    MOE_CACHE_MIB=1024
+fi
 
 # Warn (never kill) if another model is resident in ollama.
 if command -v ollama >/dev/null 2>&1; then
