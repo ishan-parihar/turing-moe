@@ -172,9 +172,26 @@ llama_memory_hybrid::llama_memory_hybrid(
         if (!nvme_mib || nvme_mib > 262144) throw std::invalid_argument("BEL_QSA_NVME_MIB must be an integer from 1 to 262144");
         nvme_budget = nvme_mib*mib;
     }
-    const bool direct = direct_requested && host_kv_format == qsa_host::KV_NVFP4 &&
+    bool direct = direct_requested && host_kv_format == qsa_host::KV_NVFP4 &&
             model.arch == LLM_ARCH_QWEN4EXP && model.n_devices() == 1 && offload && n_seq_max == 1 &&
             !host_uva && !nvme_path_set;
+    if (direct) {
+        // direct mode's append/gather run as GGML_OP_CUSTOM CUDA dispatches, which
+        // ggml only executes on-device at cc 8.6; elsewhere they fall back to the
+        // CPU callbacks, which require host paging that direct mode does not have
+        int dev = 0;
+        int cc_major = 0;
+        int cc_minor = 0;
+        const bool cc_ok =
+            cudaGetDevice(&dev) == cudaSuccess &&
+            cudaDeviceGetAttribute(&cc_major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
+            cudaDeviceGetAttribute(&cc_minor, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess &&
+            cc_major == 8 && cc_minor == 6;
+        if (!cc_ok) {
+            LLAMA_LOG_WARN("%s: direct NVFP4 needs on-device custom-op dispatch (cc 8.6); using paged host store\n", __func__);
+            direct = false;
+        }
+    }
     const size_t hot_blocks_size = direct ? total_blocks : std::min(total_blocks, effective_hot_budget/block_bytes);
     const uint32_t hot_blocks = (uint32_t) std::max<size_t>(1, hot_blocks_size);
     uint32_t direct_init_cells = kv_size;
