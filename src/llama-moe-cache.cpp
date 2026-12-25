@@ -2249,9 +2249,13 @@ struct llama_moe_cache::impl {
             double hit_rate = 0.0;
             if (st_total > 0) {
                 hit_rate = (double) st.hits/st_total;
-            } else if (l.cold_count > 0 && l.cold_count < l.slot_map->ne[1]) {
+            } else if (fixed_layout && l.cold_count > 0 && l.cold_count < l.slot_map->ne[1]) {
                 // before the first lookup the permanently resident share is the prior
                 hit_rate = 1.0 - (double) l.cold_count/l.slot_map->ne[1];
+            } else {
+                // no observations yet: assume the LRU retains everything outside
+                // this batch's own footprint, so small batches keep the cache
+                hit_rate = 1.0 - std::min(1.0, (double) uniq_ub/l.slot_map->ne[1]);
             }
             const int64_t n_miss_est = (int64_t) std::ceil(miss_ub*(1.0 - hit_rate));
             const auto dec = breakeven.decide(n_tokens, n_expert_used, n_miss_est, uniq_ub,
