@@ -32,6 +32,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -344,6 +345,154 @@ static bool llama_moe_cache_is_host_weight(const ggml_tensor * t) {
         ggml_backend_buffer_is_host(t->buffer);
 }
 
+static double env_double(const char * name, double def) {
+    const char * v = std::getenv(name);
+    if (v == nullptr || *v == '\0') {
+        return def;
+    }
+    char * end = nullptr;
+    const double x = std::strtod(v, &end);
+    return end != v && *end == '\0' && std::isfinite(x) && x > 0.0 ? x : def;
+}
+
+static double env_double_nonneg(const char * name, double def) {
+    const char * v = std::getenv(name);
+    if (v == nullptr || *v == '\0') {
+        return def;
+    }
+    char * end = nullptr;
+    const double x = std::strtod(v, &end);
+    return end != v && *end == '\0' && std::isfinite(x) && x >= 0.0 ? x : def;
+}
+
+}
+
+moe_batch_class moe_fetch_policy::batch_class(int64_t n_tokens) {
+    if (n_tokens <= 8) {
+        return MOE_BATCH_DECODE;
+    }
+    if (n_tokens <= 32) {
+        return MOE_BATCH_VERIFY;
+    }
+    return MOE_BATCH_PREFILL;
+}
+
+moe_fetch_policy::moe_fetch_policy() :
+        enabled_([] {
+            const char * v = std::getenv("BEL_MOE_BREAKEVEN");
+            return v != nullptr && *v != '\0' && std::atoi(v) != 0;
+        }()),
+        b_dram_(env_double("BEL_MOE_B_DRAM_GBS", 30.0)),
+        b_pcie_seed_(env_double("BEL_MOE_B_PCIE_GBS", 11.3)),
+        b_nvme_(env_double("BEL_MOE_B_NVME_GBS", 2.8)),
+        flops_cpu_(env_double("BEL_MOE_FLOPS_CPU_G", 250.0)*1e9),
+        dma_exposed_({ env_double_nonneg("BEL_MOE_DMA_EXPOSED", 0.25),
+                       env_double_nonneg("BEL_MOE_DMA_EXPOSED", 0.25),
+                       env_double_nonneg("BEL_MOE_DMA_EXPOSED", 0.25) }),
+        pf_utility_min_(env_double_nonneg("BEL_MOE_PF_UTILITY_MIN", 0.25)),
+        hysteresis_(std::clamp(env_double_nonneg("BEL_MOE_BREAKEVEN_HYST", 0.10), 0.0, 0.9)),
+        ewma_alpha_(std::clamp(env_double("BEL_MOE_BREAKEVEN_EWMA", 0.15), 0.01, 1.0)) {
+    // per-class exposed fractions: decode fills hide under GPU work, prefill does not
+    if (std::getenv("BEL_MOE_DMA_EXPOSED") == nullptr) {
+        dma_exposed_ = { 0.25, 0.5, 0.9 };
+    }
+    b_pcie_ewma_ = b_pcie_seed_; // the calibrated seed is the EWMA prior
+    if (enabled_) {
+        LLAMA_LOG_INFO("llama_moe_cache: break-even fetch policy on (B_dram=%.1f B_pcie=%.1f B_nvme=%.1f FLOPS_cpu=%.0f GFLOPS, exposed=%.2f/%.2f/%.2f, pf_min=%.2f)\n",
+                b_dram_, b_pcie_seed_, b_nvme_, flops_cpu_/1e9,
+                dma_exposed_[0], dma_exposed_[1], dma_exposed_[2], pf_utility_min_);
+    }
+}
+
+moe_fetch_policy::moe_fetch_policy(bool enabled, double b_dram_gbs, double b_pcie_gbs, double b_nvme_gbs,
+        double flops_cpu_gflops, const std::array<double, 3> & dma_exposed,
+        double pf_utility_min, double hysteresis, double ewma_alpha) :
+        enabled_(enabled),
+        b_dram_(b_dram_gbs),
+        b_pcie_seed_(b_pcie_gbs),
+        b_nvme_(b_nvme_gbs),
+        flops_cpu_(flops_cpu_gflops*1e9),
+        dma_exposed_(dma_exposed),
+        pf_utility_min_(pf_utility_min),
+        hysteresis_(hysteresis),
+        ewma_alpha_(ewma_alpha) {
+    b_pcie_ewma_ = b_pcie_seed_;
+}
+
+moe_fetch_decision moe_fetch_policy::decide(int64_t n_tokens, int64_t n_expert_used, int64_t n_miss,
+        double expert_bytes, double expert_params, double cpu_ceiling,
+        bool cpu_allowed, bool pager_miss_source, double evict_cost_s) const {
+    moe_fetch_decision d;
+    if (n_miss <= 0 || expert_bytes <= 0.0) {
+        return d;
+    }
+    const moe_batch_class cls = batch_class(n_tokens);
+    const double miss_bytes = (double) n_miss*expert_bytes;
+    const double b_dram  = b_dram_*1e9;
+    const double b_pcie  = b_pcie_gbs()*1e9;
+    const double b_nvme  = b_nvme_*1e9;
+    const double pairs   = (double) n_tokens*n_expert_used/std::max<int64_t>(n_miss, 1);
+    const double flops   = flops_cpu_ > 0.0 ? flops_cpu_ : std::numeric_limits<double>::infinity();
+
+    // per-miss marginal costs; the CPU path pays DRAM or its share of the expert FLOPs
+    const double c_cpu  = std::max(expert_bytes/b_dram, pairs*2.0*expert_params/flops);
+    const double c_dma  = expert_bytes/b_pcie*dma_exposed_[(int) cls] + evict_cost_s/std::max<int64_t>(n_miss, 1);
+    const double c_nvme = pager_miss_source ?
+        expert_bytes/b_nvme + expert_bytes/b_pcie*dma_exposed_[(int) cls] :
+        std::numeric_limits<double>::infinity();
+
+    d.t_cpu_s  = n_miss*c_cpu;
+    d.t_dma_s  = n_miss*c_dma;
+    d.t_nvme_s = pager_miss_source ? n_miss*c_nvme : 0.0;
+    // uncached host path: RAM weights pay DRAM or CPU FLOPs; pager-backed weights
+    // still pay the NVMe fetch plus a full unexposed PCIe transfer to the GPU
+    if (pager_miss_source) {
+        d.t_host_s = n_miss*(expert_bytes/b_nvme + expert_bytes/b_pcie);
+    } else {
+        d.t_host_s = std::max(miss_bytes/b_dram, (double) n_tokens*n_expert_used*2.0*expert_params/flops);
+    }
+
+    if (!enabled_) {
+        return d; // INV-1: neutral decision, costs still reported for tests/telemetry
+    }
+
+    const double fill_s = pager_miss_source ? d.t_nvme_s : d.t_dma_s;
+    d.use_cache = fill_s < d.t_host_s*(1.0 - hysteresis_);
+    if (!d.use_cache || !cpu_allowed || cpu_ceiling <= 0.0) {
+        return d;
+    }
+
+    // balance point of max(k*c_cpu, (M-k)*c_fill): cpu_share = c_fill/(c_cpu + c_fill)
+    const double c_fill = pager_miss_source ? c_nvme : c_dma;
+    d.cpu_share = std::clamp(c_fill/(c_cpu + c_fill), 0.0, cpu_ceiling);
+    d.use_cpu   = d.cpu_share > 0.0;
+    return d;
+}
+
+void moe_fetch_policy::observe_upload(int64_t bytes, double seconds) {
+    if (bytes <= 0 || !(seconds > 0.0)) {
+        return;
+    }
+    const double bw = (double) bytes/seconds/1e9;
+    if (!std::isfinite(bw) || bw <= 0.0) {
+        return;
+    }
+    b_pcie_ewma_ = b_pcie_ewma_ > 0.0 ? (1.0 - ewma_alpha_)*b_pcie_ewma_ + ewma_alpha_*bw : bw;
+    b_pcie_samples_++;
+}
+
+void moe_fetch_policy::observe_prefetch(double utility_sample) {
+    if (!std::isfinite(utility_sample)) {
+        return;
+    }
+    utility_sample = std::clamp(utility_sample, 0.0, 1.0);
+    pf_utility_ = pf_samples_ == 0 ? utility_sample : (1.0 - ewma_alpha_)*pf_utility_ + ewma_alpha_*utility_sample;
+    pf_samples_++;
+}
+
+bool moe_fetch_policy::prefetch_allowed() const {
+    // optimistic until enough samples exist, then require the EWMA utility
+    return pf_samples_ < 8 || pf_utility_ >= pf_utility_min_;
 }
 
 struct llama_moe_cache::impl {
@@ -391,6 +540,8 @@ struct llama_moe_cache::impl {
         std::vector<llama_moe_cache_scales> dyn_scale_banks;
         size_t n_scalar = 0; // per-tensor scales of all layers
         size_t host_bytes = 0;
+        double expert_bytes  = 0.0; // per-expert bytes incl. scales, for the break-even policy
+        double expert_params = 0.0; // per-expert weight elements (2*P FLOPs per token-expert)
         int32_t n_slots = 0;
         int32_t perm_slots = 0;
         int32_t dyn_slots = 0;
@@ -740,6 +891,8 @@ struct llama_moe_cache::impl {
     float    cpu_share = 0.0f;
     uint32_t cpu_share_q = 0; // cpu_share in 1/65536, integer so that a simulator can reproduce the rounding
     int32_t  n_zero    = 0; // zero slots per group
+    moe_fetch_policy breakeven; // PCIe-3.0 break-even fetch policy, BEL_MOE_BREAKEVEN=1
+    std::vector<uint64_t> miss_bm; // scratch bitmap for exact miss counts in copy()
 
     // LLAMA_MOE_CACHE_TRACE: the selected experts of each slot lookup, for a simulator of the cache
     FILE * trace = nullptr;
@@ -1120,6 +1273,16 @@ struct llama_moe_cache::impl {
                 n_tensors_dyn[g.id] += (g.ref.size() + n_scales)*(1 + g.layers.size());
             }
             n_tensors_host  += g.layers.size()*(n_zero > 0 ? 4 : 2); // slot maps, fill map, and CPU map
+        }
+        for (group & g : groups) {
+            if (g.layers.empty() || g.ref.empty()) {
+                continue;
+            }
+            g.expert_bytes = (double) g.host_bytes/(g.layers.size()*g.ref[0]->ne[2]);
+            g.expert_params = 0.0;
+            for (const ggml_tensor * t : g.ref) {
+                g.expert_params += (double) t->ne[0]*t->ne[1];
+            }
         }
         if (n_tensors_host == 0) {
             throw std::runtime_error("MoE cache is too small to hold the experts of one token");
@@ -2062,7 +2225,32 @@ struct llama_moe_cache::impl {
         // large batches use most experts of a layer, so they gain little from the cache and would evict the experts used in generation
         // The Nano pager can stage the union of a whole layer once for grouped MMQ.
         const int64_t limit = nemo_batch ? 2048 : max_batch;
-        if (n_tokens == 0 || (!fixed_layout && n_tokens > limit) || std::min(n_tokens*n_expert_used, cold_cap) > dyn_slots) {
+        const int64_t miss_ub = std::min(n_tokens*n_expert_used, cold_cap);
+        // miss_ub bounds the unique non-resident experts; past dyn_slots the plan
+        // cannot guarantee a victim for every miss, so this stays a hard bound
+        if (n_tokens == 0 || miss_ub > dyn_slots) {
+            return nullptr;
+        }
+        if (breakeven.enabled() && n_tokens > 0) {
+            // cost-based admission replaces the blind batch-size cutoff: keep the
+            // layer on the cache only when the fill path beats the uncached host path
+            const int64_t uniq_ub = std::min<int64_t>(n_tokens*n_expert_used, l.slot_map->ne[1]);
+            if (uniq_ub > g.n_slots) {
+                return nullptr; // plan() cannot hold more unique experts than slots
+            }
+            const bool cpu_ok = layers[il].cpu_map != nullptr;
+            const auto dec = breakeven.decide(n_tokens, n_expert_used, miss_ub,
+                    g.expert_bytes, g.expert_params, cpu_share, cpu_ok,
+#if defined(__linux__) && defined(GGML_USE_CUDA)
+                    pager != nullptr,
+#else
+                    false,
+#endif
+                    0.0);
+            if (!dec.use_cache) {
+                return nullptr;
+            }
+        } else if (!fixed_layout && n_tokens > limit) {
             return nullptr;
         }
         GGML_ASSERT(!cpu_part || l.slot_map_cpu != nullptr);
@@ -2496,7 +2684,42 @@ struct llama_moe_cache::impl {
         }
 
         // part of the misses is computed on the CPU once the cache is full, the carry keeps the share right on average
-        const uint32_t share_q = has_cpu && g.lru.n_filled == g.lru.n_slots ? cpu_share_q : 0;
+        uint32_t share_q = 0;
+        if (has_cpu && g.lru.n_filled == g.lru.n_slots) {
+            if (breakeven.enabled()) {
+                // count the unique selected experts that are not resident; this is
+                // the M of the cost model, an upper bound on the plan() misses
+                const int32_t n_exp = g.lru.n_expert;
+                miss_bm.assign((n_exp + 63)/64, 0);
+                const int32_t * smap = g.lru.slot_map[il];
+                int64_t n_miss_est = 0;
+                for (int64_t i = 0; i < n_elem; ++i) {
+                    const int32_t e = ids_ptr[i];
+                    if (e < 0 || e >= n_exp) {
+                        continue;
+                    }
+                    const uint64_t bit = uint64_t(1) << (e & 63);
+                    if (miss_bm[e >> 6] & bit) {
+                        continue;
+                    }
+                    miss_bm[e >> 6] |= bit;
+                    if (smap[e] >= g.lru.n_slots) {
+                        n_miss_est++;
+                    }
+                }
+                const auto dec = breakeven.decide(n_tokens, n_used, n_miss_est,
+                        g.expert_bytes, g.expert_params, cpu_share, true,
+#if defined(__linux__) && defined(GGML_USE_CUDA)
+                        pager != nullptr,
+#else
+                        false,
+#endif
+                        0.0);
+                share_q = (uint32_t) std::llround(std::clamp(dec.cpu_share, 0.0, 1.0)*65536.0);
+            } else {
+                share_q = cpu_share_q;
+            }
+        }
         auto n_cpu = [&](size_t n_miss) {
             const uint64_t acc = (uint64_t) n_miss*share_q + l.cpu_acc;
             l.cpu_acc = acc & 0xffff;
@@ -2516,8 +2739,10 @@ struct llama_moe_cache::impl {
         }
         const uint64_t nemo_t_plan = nemo_obs ? now_ns() : 0;
         if (!l.pf_inflight.empty()) {
+            size_t pf_hits = 0;
             for (const auto & pf : l.pf_inflight) {
                 if (pf.expert >= 0 && pf.expert < g.lru.n_expert && g.lru.seen[pf.expert] == g.lru.seen_gen) {
+                    pf_hits++;
                     stats_oracle.hits++;
                     // in-flight prefetch still transferring on copy stream must wait in split_C via slot_map_fill
                     if (!pf_done && g.lru.slot_map[il][pf.expert] == pf.slot) {
@@ -2525,6 +2750,7 @@ struct llama_moe_cache::impl {
                     }
                 }
             }
+            breakeven.observe_prefetch((double) pf_hits/l.pf_inflight.size());
             l.pf_inflight.clear();
         }
         if (!overlap && oracle_enabled) {
@@ -2554,6 +2780,7 @@ struct llama_moe_cache::impl {
         }
         // upload missing demand experts; if in-flight prefetches still run on copy_stream, record copy_event for fill wait
         size_t bytes;
+        const auto up_t0 = std::chrono::steady_clock::now();
 #if defined(__linux__) && defined(GGML_USE_CUDA)
         if (pager) {
             pager->start(il, g.lru, fills, nemo_old_keys, overlap);
@@ -2568,6 +2795,11 @@ struct llama_moe_cache::impl {
             if (overlap && l.has_fills && d.copy_record != nullptr) {
                 d.copy_record(backend);
             }
+        }
+        // async fills only measure enqueue time here; the EWMA learns from sync uploads
+        if (!l.has_fills) {
+            breakeven.observe_upload((int64_t) bytes,
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - up_t0).count());
         }
         if (nemo_obs) {
             const uint64_t nemo_t_up = now_ns();
@@ -2698,7 +2930,7 @@ struct llama_moe_cache::impl {
             ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
         }
 
-        if (cur_copied) {
+        if (cur_copied && (!breakeven.enabled() || breakeven.prefetch_allowed())) {
             if (oracle_sync) {
                 run_pf_task(l.oracle_head, il, l.oracle_tgt, (int32_t) n_tokens);
             } else {
@@ -2784,6 +3016,35 @@ struct llama_moe_cache::impl {
             snap.cpu_acc[il] = layers[il].cpu_acc;
         }
         return snap;
+    }
+
+    llama_moe_cache_ledger export_ledger() const {
+        wait_pf_worker();
+        llama_moe_cache_ledger led;
+        for (const group & g : groups) {
+            led.host_expert_bytes += g.host_bytes;
+            if (vmm_page) {
+                // one VMM reservation per bank: capacity is the reserved span,
+                // the mapped size tracks the committed prefix + dynamic tail
+                for (const ggml_tensor * bank : g.banks) {
+                    led.vmm_reserved_bytes  += bank_bytes(bank, g.max_slots + 1);
+                    led.vmm_committed_bytes += bank_bytes(bank, g.n_slots + 1);
+                }
+            }
+        }
+        // oracle prefetch bytes issued vs the share a later plan() consumed
+        led.prefetch_total_bytes = stats_oracle.bytes;
+        if (stats_oracle.prefetched > 0) {
+            led.prefetch_useful_bytes = (uint64_t) ((double) stats_oracle.bytes*stats_oracle.hits/stats_oracle.prefetched);
+            led.prefetch_utility      = (double) stats_oracle.hits/stats_oracle.prefetched;
+        }
+#if defined(__linux__) && defined(GGML_USE_CUDA)
+        if (pager) {
+            led.host_cache_bytes += pager->bytes;
+        }
+#endif
+        led.host_cache_bytes += sel_back.tier1_slots*sel_back.expert_bytes + sel_back.stage_slots*sel_back.expert_bytes;
+        return led;
     }
 
     void restore_snapshot(const llama_moe_cache_snapshot & snap) {
@@ -3432,4 +3693,8 @@ llama_moe_cache_snapshot llama_moe_cache::export_snapshot() const {
 
 void llama_moe_cache::restore_snapshot(const llama_moe_cache_snapshot & snap) {
     pimpl->restore_snapshot(snap);
+}
+
+llama_moe_cache_ledger llama_moe_cache::export_ledger() const {
+    return pimpl->export_ledger();
 }

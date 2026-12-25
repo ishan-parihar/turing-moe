@@ -28,7 +28,26 @@ static double now_s() {
     return moe_now_s();
 }
 
+namespace {
+std::mutex g_pager_reg_mtx;
+std::vector<moe_pager *> g_pagers;
+}
+
+void moe_pager::fleet_prefetch_stats(uint64_t & useful_bytes, uint64_t & total_bytes, uint64_t & cache_bytes) {
+    useful_bytes = total_bytes = cache_bytes = 0;
+    std::lock_guard<std::mutex> lk(g_pager_reg_mtx);
+    for (const moe_pager * p : g_pagers) {
+        total_bytes  += (uint64_t) p->n_pf_issued_*p->bytes_per_expert_;
+        useful_bytes += (uint64_t) p->n_pf_hit_*p->bytes_per_expert_;
+        cache_bytes  += p->cache_bytes();
+    }
+}
+
 moe_pager::~moe_pager() {
+    {
+        std::lock_guard<std::mutex> lk(g_pager_reg_mtx);
+        g_pagers.erase(std::remove(g_pagers.begin(), g_pagers.end(), this), g_pagers.end());
+    }
     if (prefill_ring_) {
         auto * ring = static_cast<io_uring *>(prefill_ring_);
         io_uring_queue_exit(ring);
@@ -306,6 +325,12 @@ bool moe_pager::init(const char * gguf_path, int n_layer, int n_expert, int n_us
     ring_ = new io_uring();
     if (io_uring_queue_init(256, (struct io_uring *) ring_, 0) < 0) {
         err = "io_uring_queue_init failed"; return false;
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_pager_reg_mtx);
+        if (std::find(g_pagers.begin(), g_pagers.end(), this) == g_pagers.end()) {
+            g_pagers.push_back(this);
+        }
     }
     return true;
 }

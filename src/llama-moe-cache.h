@@ -3,6 +3,8 @@
 #include "ggml-backend.h"
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <vector>
@@ -68,6 +70,91 @@ enum llama_moe_cache_scale {
     LLAMA_MOE_CACHE_SCALE_COUNT,
 };
 
+// PCIe-3.0 break-even MoE fetch classes (BEL_MOE_BREAKEVEN=1)
+enum moe_batch_class {
+    MOE_BATCH_DECODE  = 0, // n_tokens <= 8
+    MOE_BATCH_VERIFY  = 1, // 8 < n_tokens <= 32, speculative verify batches (e.g. DFlash-2)
+    MOE_BATCH_PREFILL = 2, // n_tokens > 32
+};
+
+struct moe_fetch_decision {
+    bool   use_cache    = true;  // admit the layer to the slot-map cache for this ubatch
+    bool   use_cpu      = false; // split misses between the cache fill and the CPU expert path
+    double cpu_share    = 0.0;   // fraction of misses sent to the CPU, <= the cpu_share ceiling
+    double t_cpu_s      = 0.0;   // all misses computed on the CPU
+    double t_dma_s      = 0.0;   // all misses uploaded through the cache (H2D)
+    double t_nvme_s     = 0.0;   // all misses fetched through the pager, only when it is the miss source
+    double t_host_s     = 0.0;   // misses computed from host weights with no cache
+};
+
+// Cost model for the MoE cache miss path: per unique missed expert the CPU pays
+// max(E/B_dram, pairs*2P/FLOPS_cpu) and the DMA path pays E/B_pcie*exposed +
+// evict_share. The CPU share is the balance point k* = M*c_dma/(c_cpu + c_dma).
+// All rates are calibrated seeds (GB/s, GFLOP/s) refined by EWMA of observed
+// upload bandwidth; env seeds: BEL_MOE_B_DRAM_GBS, BEL_MOE_B_PCIE_GBS,
+// BEL_MOE_B_NVME_GBS, BEL_MOE_FLOPS_CPU_G, BEL_MOE_DMA_EXPOSED,
+// BEL_MOE_PF_UTILITY_MIN, BEL_MOE_BREAKEVEN_HYST, BEL_MOE_BREAKEVEN_EWMA.
+class moe_fetch_policy {
+public:
+    moe_fetch_policy(); // enabled iff BEL_MOE_BREAKEVEN=1
+
+    // explicit parameters, for tests; dma_exposed is per batch class
+    moe_fetch_policy(bool enabled, double b_dram_gbs, double b_pcie_gbs, double b_nvme_gbs,
+            double flops_cpu_gflops, const std::array<double, 3> & dma_exposed,
+            double pf_utility_min, double hysteresis, double ewma_alpha);
+
+    bool enabled() const { return enabled_; }
+
+    static moe_batch_class batch_class(int64_t n_tokens);
+
+    // decide() is const: the hysteresis is stateless, a challenger must beat the
+    // incumbent cost by `hysteresis` to flip the admission decision.
+    // n_miss is the estimated number of unique missed experts, expert_bytes the
+    // per-expert bytes incl. scales, expert_params the per-expert weights.
+    moe_fetch_decision decide(int64_t n_tokens, int64_t n_expert_used, int64_t n_miss,
+            double expert_bytes, double expert_params, double cpu_ceiling,
+            bool cpu_allowed, bool pager_miss_source, double evict_cost_s) const;
+
+    // realized upload bandwidth EWMA (bytes issued per second)
+    void observe_upload(int64_t bytes, double seconds);
+
+    // oracle/prefetch utility EWMA: fraction of issued prefetches later consumed
+    void observe_prefetch(double utility_sample);
+    double prefetch_utility() const { return pf_utility_; }
+    bool   prefetch_allowed() const;
+
+    double b_dram_gbs() const { return b_dram_; }
+    double b_pcie_gbs() const { return b_pcie_ewma_ > 0.0 ? b_pcie_ewma_ : b_pcie_seed_; }
+    double b_nvme_gbs() const { return b_nvme_; }
+
+private:
+    bool   enabled_;
+    double b_dram_;
+    double b_pcie_seed_;
+    double b_nvme_;
+    double flops_cpu_;      // FLOP/s
+    std::array<double, 3> dma_exposed_;
+    double pf_utility_min_;
+    double hysteresis_;
+    double ewma_alpha_;
+    double b_pcie_ewma_     = 0.0;
+    uint64_t b_pcie_samples_ = 0;
+    double pf_utility_      = 1.0;
+    uint64_t pf_samples_    = 0;
+};
+
+// additive memory-ledger export for bel_memory_governor (P4); all fields are
+// best-effort and zero when the corresponding subsystem is absent
+struct llama_moe_cache_ledger {
+    uint64_t prefetch_useful_bytes = 0; // oracle-prefetched bytes later consumed by a plan
+    uint64_t prefetch_total_bytes  = 0; // bytes uploaded by oracle prefetches
+    double   prefetch_utility      = 0.0; // useful/total, 0 when nothing was prefetched
+    size_t   host_expert_bytes     = 0; // host-resident expert weights (RAM guaranteed)
+    size_t   host_cache_bytes      = 0; // pager victim + staging + Tier-1 host caches (RAM overflow)
+    size_t   vmm_reserved_bytes    = 0; // VMM expert-bank reserved address space
+    size_t   vmm_committed_bytes   = 0; // VMM expert-bank committed bytes
+};
+
 // keeps recently and repeatedly used experts of host-resident MoE layers in a device buffer
 // each layer has a slot map in host memory: when the scheduler copies it to the device, the copy callback uploads the missing experts
 class llama_moe_cache {
@@ -119,6 +206,7 @@ public:
     bool resize_dynamic(int32_t target_dyn_slots_per_group);
     llama_moe_cache_snapshot export_snapshot() const;
     void restore_snapshot(const llama_moe_cache_snapshot & snap);
+    llama_moe_cache_ledger export_ledger() const;
 
 private:
     struct impl;
