@@ -1563,6 +1563,9 @@ json server_task_result_error::to_json() {
         res["n_prompt_tokens"] = n_prompt_tokens;
         res["n_ctx"]           = n_ctx;
     }
+    if (retry_after_seconds >= 0) {
+        res["retry_after_seconds"] = retry_after_seconds;
+    }
     return res;
 }
 

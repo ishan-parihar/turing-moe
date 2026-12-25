@@ -626,6 +626,9 @@ struct server_task_result_error : server_task_result {
     int32_t n_prompt_tokens = 0;
     int32_t n_ctx           = 0;
 
+    // for ERROR_TYPE_ADMISSION: seconds the client should wait before retrying, -1 = unset
+    int32_t retry_after_seconds = -1;
+
     virtual bool is_error() override {
         return true;
     }
@@ -643,6 +646,8 @@ struct server_task_result_metrics : server_task_result {
     json slots_data = json::array();
     json memory_breakdown = json::object();
     json recent_requests = json::array(); // newest first, /betelgeuse/telemetry only
+    json memory_ledger = json::object();  // /betelgeuse/telemetry only, bel_memory_ledger snapshot
+    json dflash2_cost  = json::object();  // /betelgeuse/telemetry only, adaptive cost model snapshot
 
     virtual json to_json() override;
 

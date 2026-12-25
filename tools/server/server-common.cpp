@@ -132,6 +132,10 @@ json format_error_response(const std::string & message, const enum error_type ty
             type_str = "exceed_context_size_error";
             code = 400;
             break;
+        case ERROR_TYPE_ADMISSION:
+            type_str = "admission_error";
+            code = 429;
+            break;
     }
     return json {
         {"code", code},
