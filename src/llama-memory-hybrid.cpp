@@ -182,13 +182,18 @@ llama_memory_hybrid::llama_memory_hybrid(
         int dev = 0;
         int cc_major = 0;
         int cc_minor = 0;
-        const bool cc_ok =
+        bool cc_ok =
             cudaGetDevice(&dev) == cudaSuccess &&
             cudaDeviceGetAttribute(&cc_major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
             cudaDeviceGetAttribute(&cc_minor, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess &&
             cc_major == 8 && cc_minor == 6;
+        if (!cc_ok && cc_major == 7 && cc_minor == 5) {
+            // sm_75 dispatches the same custom ops on-device when BEL_QSA_SM75=1
+            const char * sm75 = std::getenv("BEL_QSA_SM75");
+            cc_ok = sm75 != nullptr && std::strcmp(sm75, "1") == 0;
+        }
         if (!cc_ok) {
-            LLAMA_LOG_WARN("%s: direct NVFP4 needs on-device custom-op dispatch (cc 8.6); using paged host store\n", __func__);
+            LLAMA_LOG_WARN("%s: direct NVFP4 needs on-device custom-op dispatch (cc 8.6, or cc 7.5 with BEL_QSA_SM75=1); using paged host store\n", __func__);
             direct = false;
         }
     }

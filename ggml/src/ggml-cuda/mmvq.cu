@@ -2013,9 +2013,11 @@ void ggml_cuda_mul_mat_vec_q(
 
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
     static const bool hc_up = getenv("BEL_CUDA_HC_UP") && atoi(getenv("BEL_CUDA_HC_UP")) != 0;
+    const int hc_cc = ggml_cuda_info().devices[ctx.device].cc;
+    const bool hc_arch = hc_cc == GGML_CUDA_CC_AMPERE_GA10X || hc_cc == GGML_CUDA_CC_TURING;
     if (hc_up && !ids && !fusion && src0->type == GGML_TYPE_Q6_K && ne00 == 256 && ne01 == 8192 &&
             s01 == 1 && ne02 == 1 && ne03 == 1 && ne1 == 1 && ne2 == 1 && ne3 == 1 &&
-            ggml_cuda_info().devices[ctx.device].cc == GGML_CUDA_CC_AMPERE_GA10X) {
+            hc_arch) {
         mul_mat_vec_q_hc_up<<<ne01/16, dim3(16, 16), 0, stream>>>(
                 src0->data, reinterpret_cast<const block_q8_1 *>(src1_q8_1.get()), dst_d);
         return;
@@ -2023,7 +2025,7 @@ void ggml_cuda_mul_mat_vec_q(
 
     static const int short_experts = getenv("BEL_EXPERT_SHORT_MMVQ") ? atoi(getenv("BEL_EXPERT_SHORT_MMVQ")) : 0;
     if (short_experts && ids && ncols_dst == 1 && ne03 == 1 && ne13 == 1 && ne3 == 1 &&
-            nchannels_dst == 8 && ggml_cuda_info().devices[ctx.device].cc == GGML_CUDA_CC_AMPERE_GA10X &&
+            nchannels_dst == 8 && hc_arch &&
             !fusion_local.shared_up && !fusion_local.x_bias && !fusion_local.gate_bias) {
         const auto * y = reinterpret_cast<const block_q8_1 *>(src1_q8_1.get());
         const dim3 block(32, 8);
