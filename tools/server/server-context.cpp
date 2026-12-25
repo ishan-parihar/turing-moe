@@ -28,6 +28,7 @@
 #include "llama.h"
 #include "src/llama-vocab.h"
 #include "src/llama-ext.h" // staging API: llama_get_embeddings_pool_span
+#include "src/llama-context.h" // bel_memory_ledger via get_memory_ledger()
 #include "log.h"
 #include "sampling.h"
 #include "speculative.h"
@@ -1831,6 +1832,12 @@ private:
     bool spec_dflash2_batch = false;
     bool spec_dflash2_adaptive = false;
 
+    // agentic serving gates, both default off (INV-1)
+    bool    serialize_prefill        = false; // --serialize-prefill / BEL_SERIALIZE_PREFILL
+    bool    kv_admission_check       = false; // --kv-admission-check / BEL_KV_ADMISSION_CHECK
+    int32_t kv_admission_reserve     = 0;     // tokens kept free for one decode slot, 0 = n_batch
+    int32_t kv_admission_retry_after = 1;     // Retry-After seconds on HTTP 429
+
     struct dflash2_adaptive_cost {
         double draft_ms  = 3.45;
         double switch_ms = 5.00;
@@ -3062,6 +3069,27 @@ public:
             return false;
         }
 
+        serialize_prefill = params_base.serialize_prefill;
+        if (const char * env = std::getenv("BEL_SERIALIZE_PREFILL")) {
+            serialize_prefill = serialize_prefill || std::atoi(env) != 0;
+        }
+        kv_admission_check = params_base.kv_admission_check;
+        if (const char * env = std::getenv("BEL_KV_ADMISSION_CHECK")) {
+            kv_admission_check = kv_admission_check || std::atoi(env) != 0;
+        }
+        if (const char * env = std::getenv("BEL_KV_ADMISSION_RESERVE")) {
+            kv_admission_reserve = std::max<int32_t>(0, std::atoi(env));
+        }
+        if (const char * env = std::getenv("BEL_KV_ADMISSION_RETRY_AFTER")) {
+            kv_admission_retry_after = std::max<int32_t>(0, std::atoi(env));
+        }
+        if (serialize_prefill) {
+            SRV_INF("%s", "prefill serialization gate enabled: at most one slot processes its prompt at a time\n");
+        }
+        if (kv_admission_check) {
+            SRV_INF("%s", "KV admission check enabled: oversized requests are rejected with HTTP 429\n");
+        }
+
         // FULL rollback needs full-state checkpoints; if this context cannot
         // save state (host-backed QSA), generic speculation would crash
         // mid-inference on the first partial rejection - reject here instead.
@@ -3968,15 +3996,15 @@ public:
         }
     }
 
-    void send_error(const server_task & task, const std::string & error, const enum error_type type = ERROR_TYPE_SERVER) {
-        send_error(task.id, error, type);
+    void send_error(const server_task & task, const std::string & error, const enum error_type type = ERROR_TYPE_SERVER, const int32_t retry_after_seconds = -1) {
+        send_error(task.id, error, type, 0, 0, retry_after_seconds);
     }
 
     void send_error(const server_slot & slot, const std::string & error, const enum error_type type = ERROR_TYPE_SERVER) {
         send_error(slot.task->id, error, type, slot.task->n_tokens(), slot.n_ctx);
     }
 
-    void send_error(const int id_task, const std::string & error, const enum error_type type = ERROR_TYPE_SERVER, const int32_t n_prompt_tokens = 0, const int32_t n_ctx = 0) {
+    void send_error(const int id_task, const std::string & error, const enum error_type type = ERROR_TYPE_SERVER, const int32_t n_prompt_tokens = 0, const int32_t n_ctx = 0, const int32_t retry_after_seconds = -1) {
         SRV_ERR("task id = %d, error: %s\n", id_task, error.c_str());
 
         if (type == ERROR_TYPE_EXCEED_CONTEXT_SIZE) {
@@ -3984,11 +4012,12 @@ public:
         }
 
         auto res = std::make_unique<server_task_result_error>();
-        res->id              = id_task;
-        res->err_type        = type;
-        res->err_msg         = error;
-        res->n_prompt_tokens = n_prompt_tokens;
-        res->n_ctx           = n_ctx;
+        res->id                 = id_task;
+        res->err_type           = type;
+        res->err_msg            = error;
+        res->n_prompt_tokens    = n_prompt_tokens;
+        res->n_ctx              = n_ctx;
+        res->retry_after_seconds = retry_after_seconds;
 
         queue_results.send(std::move(res));
     }
@@ -4741,6 +4770,30 @@ public:
         return n_read;
     }
 
+    // KV admission gate (opt-in): reject a task when its prompt does not fit into
+    // the KV cells left after subtracting the tokens already held by all slots
+    // (including idle slots that retain their prompt) and a reserve for one
+    // in-flight decode slot. Token-count approximation of the cell budget.
+    bool kv_admission_ok(const server_slot & slot, const server_task & task, int64_t * used_out = nullptr, int64_t * free_out = nullptr) const {
+        if (!kv_admission_check || ctx_tgt == nullptr) {
+            return true;
+        }
+        const int64_t n_ctx_total = (int64_t) llama_n_ctx(ctx_tgt);
+        if (n_ctx_total <= 0) {
+            return true;
+        }
+        int64_t used = 0;
+        for (const auto & s : slots) {
+            used += (int64_t) s.prompt.n_tokens();
+        }
+        const int64_t required = std::min<int64_t>((int64_t) task.n_tokens(), (int64_t) slot.n_ctx);
+        const int64_t reserve  = kv_admission_reserve > 0 ? kv_admission_reserve : (int64_t) std::max<int32_t>(1, n_batch_logical);
+        const int64_t free     = n_ctx_total - used - reserve;
+        if (used_out) *used_out = used;
+        if (free_out) *free_out = free;
+        return required <= free;
+    }
+
     // returns false to decline the task, it is offered again after the decode is done
     bool process_single_task(server_task && task, bool is_yielding) {
 #ifdef BEL_GLIMMER
@@ -4830,6 +4883,15 @@ public:
                     // the task is not deferred past this point
                     if (plan.update_cache && prompt_cache) {
                         update_prompt_cache(*slot, task);
+                    }
+
+                    int64_t kv_used = 0, kv_free = 0;
+                    if (!task.is_child() && !kv_admission_ok(*slot, task, &kv_used, &kv_free)) {
+                        SRV_WRN("task id = %d rejected: prompt needs %d tokens, KV pool free=%" PRId64 " after used=%" PRId64 " and reserve (n_ctx=%" PRId64 ")\n",
+                                id_task, (int) task.n_tokens(), kv_free, kv_used, (int64_t) llama_n_ctx(ctx_tgt));
+                        send_error(task, "prompt does not fit in the available KV cache pool, retry later",
+                                   ERROR_TYPE_ADMISSION, kv_admission_retry_after);
+                        break;
                     }
 
                     if (task.is_parent()) {
@@ -4949,6 +5011,10 @@ public:
                         for (const server_slot & slot : slots) {
                             json slot_data = slot.to_json(true);
                             slot_data["stats"] = slot.stats.to_json();
+                            // active = has a running task, hibernated = idle but still
+                            // holds its prompt/KV, idle = no state retained
+                            slot_data["state"] = slot.is_processing() ? "active"
+                                : (slot.prompt.n_tokens() > 0 ? "hibernated" : "idle");
                             res->slots_data.push_back(std::move(slot_data));
                         }
                         if (ctx_tgt != nullptr) {
@@ -4958,8 +5024,54 @@ public:
                                     context_bytes += row.context;
                                 }
                                 res->memory_breakdown = {{"available", true}, {"context_allocated_bytes", context_bytes}};
+
+                                const bel_memory_ledger ledger = ctx_tgt->get_memory_ledger();
+                                res->memory_ledger = {
+                                    {"available", ledger.step_id > 0 || ledger.vram_total_bytes > 0 || ledger.model_bytes > 0},
+                                    {"step_id",               (int64_t) ledger.step_id},
+                                    {"reason",                ledger.reason},
+                                    {"kv_mode",               ledger.kv_mode},
+                                    {"vram_total_bytes",      ledger.vram_total_bytes},
+                                    {"vram_free_bytes",       ledger.vram_free_bytes},
+                                    {"model_bytes",           ledger.model_bytes},
+                                    {"perm_bank_bytes",       ledger.perm_bank_bytes},
+                                    {"dyn_bank_bytes",        ledger.dyn_bank_bytes},
+                                    {"idx_recr_bytes",        ledger.idx_recr_bytes},
+                                    {"sched_compute_bytes",   ledger.sched_compute_bytes},
+                                    {"kv_gpu_mapped_bytes",   ledger.kv_gpu_mapped_bytes},
+                                    {"kv_gpu_reserved_bytes", ledger.kv_gpu_reserved_bytes},
+                                    {"safety_reserve_bytes",  ledger.safety_reserve_bytes},
+                                    {"perm_slots",            ledger.perm_slots},
+                                    {"dyn_slots",             ledger.dyn_slots},
+                                    {"dyn_floor_slots",       ledger.dyn_floor_slots},
+                                    {"kv_mapped_cells",       (int64_t) ledger.kv_mapped_cells},
+                                    {"kv_logical_cells",      (int64_t) ledger.kv_logical_cells},
+                                    {"overflowed",            ledger.overflowed},
+                                    // TODO(EXEC-04): wire additive bel_memory_ledger fields
+                                    // (vram_guaranteed_bytes, vram_overflow_bytes, ram_*,
+                                    //  kv_gpu_bytes, kv_host_bytes, ple_bytes, vmm_*,
+                                    //  prefetch_utility) here once they land in src/.
+                                };
                             } catch (const std::exception &) {
                             }
+                        }
+                        {
+                            json rem = json::array();
+                            for (double v : dflash2_cost.rem_ms) {
+                                rem.push_back(v);
+                            }
+                            res->dflash2_cost = {
+                                {"adaptive",            spec_dflash2_adaptive},
+                                {"draft_ms",            dflash2_cost.draft_ms},
+                                {"switch_ms",           dflash2_cost.switch_ms},
+                                {"switch_amort",        dflash2_cost.switch_amort},
+                                {"eff_switch_ms",       dflash2_cost.eff_switch_ms()},
+                                {"rem_ms",              rem},
+                                {"cooldown_streak",     dflash2_cost.cooldown_streak},
+                                {"cooldown_len",        dflash2_cost.cooldown_len},
+                                {"allow_pre_fallback",  dflash2_cost.allow_pre_fallback},
+                                {"allow_post_fallback", dflash2_cost.allow_post_fallback},
+                            };
                         }
                     }
 
@@ -6298,6 +6410,26 @@ public:
         if (params_base.cont_batching || batch.size() == 0) {
             bool add_ok = true; // false means the batch is full, skip remaining slots
 
+            // prefill serialization gate: at most one slot may be in prompt
+            // processing at a time, other prompts stay queued while decode slots
+            // keep running. The first slot (in slot order) that is already
+            // prefilling or about to prefill wins; it keeps the role until its
+            // prompt is done.
+            server_slot * prefill_slot = nullptr;
+            if (serialize_prefill) {
+                for (auto & s : slots) {
+                    if (!s.is_processing() || s.task->type == SERVER_TASK_TYPE_TTS ||
+                            s.task->type == SERVER_TASK_TYPE_REALTIME ||
+                            s.task->type == SERVER_TASK_TYPE_TRANSCRIBE_RT) {
+                        continue;
+                    }
+                    if (s.state == SLOT_STATE_STARTED || s.state == SLOT_STATE_PROCESSING_PROMPT) {
+                        prefill_slot = &s;
+                        break;
+                    }
+                }
+            }
+
             iterate(slots, [&](server_slot & slot) {
                 if (!add_ok || batch.size() >= n_batch) {
                     return; // batch is full, skip remaining slots
@@ -6326,6 +6458,10 @@ public:
 
                 // this slot still has a prompt to be processed
                 if (slot.state == SLOT_STATE_PROCESSING_PROMPT || slot.state == SLOT_STATE_STARTED) {
+                    if (serialize_prefill && prefill_slot != nullptr && prefill_slot != &slot) {
+                        return; // another slot is prefilling, keep this prompt queued
+                    }
+
                     const auto & input_tokens = slot.task->tokens;
 
                     // used to determine the number of tokens added to the batch for the current slot
@@ -7898,6 +8034,10 @@ struct server_res_generator : server_res_spipe {
     void error(const json & error_data) {
         status = json_value(error_data, "code", 500);
         data = safe_json_to_str({{ "error", error_data }});
+        const int64_t retry_after = error_data.is_object() ? error_data.value("retry_after_seconds", (int64_t) -1) : -1;
+        if (retry_after >= 0) {
+            headers["Retry-After"] = std::to_string(retry_after);
+        }
     }
 };
 
@@ -8688,7 +8828,8 @@ void server_routes::init_routes() {
             return res;
         }
         auto make_payload = [&](const server_metrics & metrics, const json & slots, const json & memory_breakdown,
-                                const json & recent_requests, int active_slots, int deferred, bool sleeping) {
+                                const json & recent_requests, int active_slots, int deferred, bool sleeping,
+                                const json & memory_ledger = json::object(), const json & dflash2_cost = json::object()) {
             json methods = json::array();
             json method_options = json::array({"none", "ngram-mod"});
             bool ngram_mod = false;
@@ -8718,6 +8859,8 @@ void server_routes::init_routes() {
                 slot_states.push_back({
                     {"id", slot.value("id", -1)},
                     {"active", slot.value("is_processing", false)},
+                    {"state", slot.value("state",
+                            slot.value("is_processing", false) ? "active" : "idle")},
                     {"prompt_tokens", prompt_tokens},
                     {"generated_tokens", generated_tokens},
                     {"context_tokens", context_tokens},
@@ -8815,6 +8958,7 @@ void server_routes::init_routes() {
                     {"context_buffers", memory_breakdown},
                     {"kv_cache", kv_cache},
                 }},
+                {"memory_ledger", memory_ledger.empty() ? json(nullptr) : memory_ledger},
                 {"experts", native_runtime.value("available", false) ? native_runtime :
                     json{{"available", false}, {"resident", nullptr}, {"total", nullptr}, {"cpu_offloaded", nullptr}}},
                 {"backend", {
@@ -8841,6 +8985,7 @@ void server_routes::init_routes() {
                     {"speed_comparison_basis", ngram_mod ? json("speculative decode loop vs ordinary single-step probes; excludes request and prefill overhead") : json(nullptr)},
                     {"speedup_over_ordinary", ngram_speedup},
                     {"performance_improvement_over_ordinary", ngram_improvement},
+                    {"dflash2_adaptive", dflash2_cost.empty() ? json(nullptr) : dflash2_cost},
                 }},
                 {"glimmer", {{"active", false}}},
                 {"mla", {{"available", false}, {"enabled", nullptr}, {"visits", nullptr}}},
@@ -8877,7 +9022,8 @@ void server_routes::init_routes() {
         GGML_ASSERT(metrics_result != nullptr);
         res->ok(make_payload(metrics_result->metrics, metrics_result->slots_data, metrics_result->memory_breakdown,
                                 metrics_result->recent_requests,
-                             metrics_result->n_processing_slots, metrics_result->n_tasks_deferred, false));
+                             metrics_result->n_processing_slots, metrics_result->n_tasks_deferred, false,
+                             metrics_result->memory_ledger, metrics_result->dflash2_cost));
         return res;
     };
 

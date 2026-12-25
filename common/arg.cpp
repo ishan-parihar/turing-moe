@@ -1761,6 +1761,20 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_CACHE_IDLE_SLOTS").set_examples({LLAMA_EXAMPLE_SERVER}));
     add_opt(common_arg(
+        {"--serialize-prefill"},
+        "allow at most one slot to process its prompt at a time; other prompts stay queued while decode continues (env: BEL_SERIALIZE_PREFILL=1, default: off)",
+        [](common_params & params) {
+            params.serialize_prefill = true;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
+        {"--kv-admission-check"},
+        "reject new tasks with HTTP 429 when the requested context exceeds the free KV pool reserve (env: BEL_KV_ADMISSION_CHECK=1, default: off)",
+        [](common_params & params) {
+            params.kv_admission_check = true;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
         {"--context-shift"},
         {"--no-context-shift"},
         string_format("whether to use context shift on infinite text generation (default: %s)", params.ctx_shift ? "enabled" : "disabled"),

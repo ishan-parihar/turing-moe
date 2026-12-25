@@ -67,6 +67,7 @@ enum error_type {
     ERROR_TYPE_UNAVAILABLE, // custom error
     ERROR_TYPE_NOT_SUPPORTED, // custom error
     ERROR_TYPE_EXCEED_CONTEXT_SIZE, // custom error
+    ERROR_TYPE_ADMISSION, // custom error: HTTP 429, e.g. KV pool admission
 };
 
 // thin wrapper around common_grammar_trigger with (de)serialization functions
