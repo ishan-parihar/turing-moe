@@ -399,6 +399,11 @@ target_include_directories(test-moe-cache-floor PRIVATE ${PROJECT_SOURCE_DIR}/sr
 llama_build_and_test(test-moe-breakeven.cpp LINK llama)
 target_include_directories(test-moe-breakeven PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/ggml/include)
 llama_build_and_test(test-e8m0-scale.cpp LINK ggml)
+llama_build_and_test(test-output-ids-resize.cpp ARGS "${MODEL_DIR}")
+set_tests_properties(test-output-ids-resize PROPERTIES
+    FIXTURES_REQUIRED generate-models
+    SKIP_RETURN_CODE 77
+)
 llama_build_and_test(test-sleep.cpp LINK ggml)
 llama_build_and_test(test-backend-sched.cpp LINK ggml)
 

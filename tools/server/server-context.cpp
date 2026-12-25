@@ -5835,12 +5835,20 @@ public:
     }
 #endif
 
-    // the prefill phase can raise cparams.n_batch at runtime, but the logits output
-    // table is sized once from the initial n_batch - cap the logical batch we submit
-    // so that batch indices always stay inside output_ids
+    // the prefill phase can raise cparams.n_batch at runtime. by default we cap
+    // the logical batch we submit so batch indices stay inside the initial
+    // output_ids size; BEL_PREFILL_RESIZE_OUTPUT_IDS=1 opts into the dynamic
+    // output_ids resize in llama_context::output_reserve() instead
     int32_t n_batch_submit() const {
         const int32_t cur = (int32_t) llama_n_batch(ctx_tgt);
-        return n_batch_logical > 0 ? std::min(n_batch_logical, cur) : cur;
+        static const bool resize_output_ids = [] {
+            const char * e = getenv("BEL_PREFILL_RESIZE_OUTPUT_IDS");
+            return e && e[0] == '1';
+        }();
+        if (resize_output_ids || n_batch_logical <= 0) {
+            return cur;
+        }
+        return std::min(n_batch_logical, cur);
     }
 
     int32_t n_ubatch_submit() const {

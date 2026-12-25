@@ -3988,8 +3988,8 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
         backend_token_count = (1 + n_vocab) * n_outputs_max;    // sampled + candidates
     }
 
-    if (output_ids.empty()) {
-        // init, never resized afterwards
+    if (output_ids.size() < (size_t) n_batch) {
+        // cparams.n_batch can be raised by enter_prefill_phase() after the first reserve
         output_ids.resize(n_batch);
     }
 
