@@ -1,0 +1,104 @@
+name: upstream-sync
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'   # Monday 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  sync-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch upstream refs into isolated namespace
+        run: |
+          git fetch --no-tags https://github.com/Betelgeuse-AI/Betelgeuse.git \
+            "+refs/heads/main:refs/upstream-sync/betelgeuse-main"
+          git fetch --no-tags https://github.com/ggml-org/llama.cpp.git \
+            "+refs/heads/master:refs/upstream-sync/llamacpp-master"
+
+      - name: Check Betelgeuse merge on throwaway branch
+        id: merge
+        run: |
+          BRANCH="sync/probe-$$"
+          git checkout -b "$BRANCH"
+          set +e
+          git merge --no-commit --no-ff refs/upstream-sync/betelgeuse-main
+          RC=$?
+          set -e
+          CONFLICTS="$(git diff --name-only --diff-filter=U || true)"
+          git merge --abort || true
+          git checkout -q -
+          git branch -D "$BRANCH" || true
+          if [ $RC -eq 0 ] && [ -z "$CONFLICTS" ]; then
+            echo "result=clean" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=conflict" >> "$GITHUB_OUTPUT"
+            printf '%s\n' "$CONFLICTS" > conflicts.txt
+          fi
+
+      - name: Build llama.cpp model-support radar
+        run: |
+          {
+            echo "# llama.cpp model-support radar"
+            echo ""
+            echo "llama.cpp master: $(git rev-parse refs/upstream-sync/llamacpp-master)"
+            echo "Betelgeuse main:  $(git rev-parse refs/upstream-sync/betelgeuse-main)"
+            echo ""
+            echo '```'
+            git log --oneline "refs/upstream-sync/betelgeuse-main..refs/upstream-sync/llamacpp-master" -- \
+              'src/models/' 'src/models*' 'convert_hf_to_gguf*' 'gguf-py/' \
+              'common/chat*' 'ggml/src/ggml-cuda/' | head -200
+            echo '```'
+          } > upstream-llamacpp-radar.md
+
+      - name: Open draft PR on clean merge
+        if: steps.merge.outputs.result == 'clean'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BRANCH="sync/betelgeuse-$(date +%Y%m%d)"
+          git checkout -b "$BRANCH"
+          git merge --no-ff refs/upstream-sync/betelgeuse-main \
+            -m "merge: upstream Betelgeuse main sync $(date -u +%Y-%m-%d)"
+          git push origin "$BRANCH"
+          gh pr create --draft \
+            --title "upstream sync: Betelgeuse main $(date -u +%Y-%m-%d)" \
+            --body "Automated upstream sync probe. Merge of Betelgeuse-AI/Betelgeuse main was CLEAN. Review before merging; never auto-merged." \
+            --head "$BRANCH" || true
+
+      - name: Open or update upstream-sync issue on conflict
+        if: steps.merge.outputs.result == 'conflict'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          CONFLICTS="$(cat conflicts.txt 2>/dev/null || true)"
+          {
+            echo "Automated upstream sync found merge conflicts with Betelgeuse main."
+            echo ""
+            echo "Conflicting files:"
+            echo '```'
+            echo "$CONFLICTS"
+            echo '```'
+            echo ""
+            echo "Resolution: rebase/merge manually on a sync/* branch, keep TuringMoE"
+            echo "BEL_* env gates and sm_75 branches, then run ctest + cuobjdump sm_75."
+            echo ""
+            echo "llama.cpp model-support radar attached below."
+            echo '```'
+            head -80 upstream-llamacpp-radar.md
+            echo '```'
+          } > issue-body.md
+          gh issue list --label upstream-sync --state open --json number -q '.[0].number' \
+            | xargs -r -I{} gh issue comment {} --body-file issue-body.md \
+            || gh issue create --label upstream-sync \
+                 --title "upstream-sync: Betelgeuse merge conflicts $(date -u +%Y-%m-%d)" \
+                 --body-file issue-body.md || true

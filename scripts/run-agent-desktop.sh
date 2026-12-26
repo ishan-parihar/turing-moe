@@ -23,7 +23,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export LD_LIBRARY_PATH="$REPO/build/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 BIN="$REPO/build/bin/bel-server"
 
-MODEL_DIR="${MODEL_DIR:-/home/ishanp/models/qwen4}"
+MODEL_DIR="${MODEL_DIR:-${HOME}/models/qwen4}"
 SHARD1="${MODEL_DIR}/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
 SHARD2="${MODEL_DIR}/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf"
 if [ ! -f "$SHARD1" ] || [ ! -f "$SHARD2" ]; then

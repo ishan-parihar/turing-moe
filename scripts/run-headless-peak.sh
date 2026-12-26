@@ -33,7 +33,7 @@ for a in "$@"; do
     esac
 done
 
-MODEL_DIR="${MODEL_DIR:-/home/ishanp/models/qwen4}"
+MODEL_DIR="${MODEL_DIR:-${HOME}/models/qwen4}"
 SHARD1=$(ls "$MODEL_DIR"/*-00001-of-00002.gguf 2>/dev/null | head -1 || true)
 SHARD2=$(ls "$MODEL_DIR"/*-00002-of-00002.gguf 2>/dev/null | head -1 || true)
 [ -n "${SHARD1:-}" ] && [ -f "$SHARD1" ] || { echo "shard1 not found under $MODEL_DIR"; exit 1; }

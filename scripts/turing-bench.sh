@@ -14,22 +14,23 @@
 set -u
 
 # ---------------- Tunables ----------------
-REPO="${REPO:-/home/ishanp/Documents/github/betelgeuse-turing}"
+REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 BIN_SERVER="$REPO/build/bin/bel-server"
 BIN_CLI="$REPO/build/bin/bel-cli"
 export LD_LIBRARY_PATH="$REPO/build/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
-SHARD1="${SHARD1:-/home/ishanp/models/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf}"
-SHARD2="${SHARD2:-/home/ishanp/models/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf}"
-DRAFT="${DRAFT:-/home/ishanp/models/qwen4/Qwen4-35B-A3B-DFlash2-MXFP4.gguf}"
+MODEL_DIR="${MODEL_DIR:-${HOME}/models/qwen4}"
+SHARD1="${SHARD1:-$MODEL_DIR/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf}"
+SHARD2="${SHARD2:-$MODEL_DIR/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf}"
+DRAFT="${DRAFT:-$MODEL_DIR/Qwen4-35B-A3B-DFlash2-MXFP4.gguf}"
 
-OUT_DIR="${OUT_DIR:-/home/ishanp/orch/local-moe-engine_k4x9/R06/bench/$(date +%Y%m%d-%H%M%S)}"
+OUT_DIR="${OUT_DIR:-$REPO/bench-out/$(date +%Y%m%d-%H%M%S)}"
 PORT="${PORT:-9937}"
 GPU_MIN_FREE_MIB="${GPU_MIN_FREE_MIB:-4200}"
 GPU_HEADROOM_MIB="${GPU_HEADROOM_MIB:-700}"
 MOE_CACHE_MIB="${MOE_CACHE_MIB:-auto}"          # "auto" = free_vram - GPU_HEADROOM - 1024
 NGEN="${NGEN:-128}"
-PROMPT_BASE="${PROMPT_BASE:-/home/ishanp/exec02/prompt_coding.txt}"
+PROMPT_BASE="${PROMPT_BASE:?Set PROMPT_BASE to a coding prompt file}"
 
 # Server-process env applied to every arm (GPU expert fetch via VMM).
 export BEL_EXPERT_VMM="${BEL_EXPERT_VMM:-1}"
