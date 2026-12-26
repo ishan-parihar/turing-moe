@@ -15,3 +15,5 @@ One row per work item; rows update in place, verdicts append — never delete.
 | T08 | open | `reasoning.summary` parts in `/v1/responses` (currently always `[]`) | verify whether strict clients require them |
 | T09 | open | mmvq 2-rows/block for TURING + fused expert down-proj | documented, not justified by profiling yet |
 | T10 | done | Portfolio transform: scrub paths, genome init, docs, evidence, sync tooling → [2026-12-27] docs/handoff/STATE.md + git log on feat/sm75-5900x | EXEC-16 |
+
+Provenance: rows cite `evidence/` artifacts and commit history; snapshot at commit: 33e5033c143ef2cd869709f21e2641e06e28bdc4.

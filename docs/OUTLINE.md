@@ -40,3 +40,5 @@ agent harnesses (Codex, Jcode, OpenCode) can drive it unchanged.
   upstream files preserved verbatim where required (LICENSE, AUTHORS,
   `tools/inkling2/*`, upstream `AGENTS.md`, upstream README copy in
   `docs/UPSTREAM_BETELGEUSE_README.md`).
+
+Provenance: fork outline vs upstream Betelgeuse/llama.cpp; snapshot at commit: 33e5033c143ef2cd869709f21e2641e06e28bdc4.

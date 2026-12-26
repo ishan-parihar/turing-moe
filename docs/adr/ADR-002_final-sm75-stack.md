@@ -5,7 +5,7 @@ Supersedes the exploratory state in ADR-001 for the production recipe.
 
 ## Context
 
-EXEC-09/10/11 (R08-R10) landed the sm_75 unlock stack on
+EXEC-09/10/11 (R08-R10) landed the sm_75 enablement stack on
 `feat/sm75-5900x` @ `efceef659`: sm_75 cubin coverage for QSA-host-store,
 moe-pull, moe_predictor, moe_doorbell; paged KV fallback for direct-vmm;
 breakeven MoE cache hit-rate prior; output_ids resize default ON; and
@@ -77,3 +77,5 @@ compute pp buffer). Verified at 128K: cache 1024 -> 130339-token prompt,
 - Known launcher defects to patch (not yet fixed, repo untouched by
   verifier): bad MODEL_DIR default (all 3), missing 128K cache cap,
   4slot 429-vs-400 comment, silent --with-layout no-op.
+
+Provenance: ADR recording the EXEC-09/10/11 stack; measurements in `evidence/benchmarks.tsv`; snapshot at commit: 33e5033c143ef2cd869709f21e2641e06e28bdc4.

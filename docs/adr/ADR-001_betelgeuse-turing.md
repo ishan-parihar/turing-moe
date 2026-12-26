@@ -62,3 +62,5 @@ and a small GPU, plus long-context QSA attention.
 - Deferred kernel candidates (documented, not implemented): mmvq 2-rows/block
   for TURING, fused expert down-projection (Strata #9285 equivalent),
   Turing-specific mmq config table.
+
+Provenance: ADR for the sm_75 port decision; snapshot at commit: 33e5033c143ef2cd869709f21e2641e06e28bdc4.

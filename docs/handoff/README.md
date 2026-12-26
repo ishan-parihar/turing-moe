@@ -6,3 +6,5 @@
 4. End of iteration: `genome close`.
 
 **Stop and ask the operator** (record it with `genome q add`): (list the decisions that belong to them)
+
+Provenance: genome handoff scaffold for the TuringMoE tree; snapshot at commit: 33e5033c143ef2cd869709f21e2641e06e28bdc4.

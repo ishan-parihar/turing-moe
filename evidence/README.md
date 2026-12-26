@@ -19,3 +19,5 @@ Hardware context for all rows: RTX 2060 SUPER (sm_75, 8 GiB VRAM) +
 Ryzen 9 5900X, dual-channel DDR4 (~41.7 GB/s), Linux x86-64, CUDA 13.5.
 Model: Qwen4-35B-A3B MoE (UD-IQ4_XS GGUF, ~20 GiB on disk), host-backed
 NVFP4 KV (BasinKV), MoE expert cache in VRAM.
+
+Provenance: distilled from `docs/handoff/STATE.md` and EXEC-* artifacts; snapshot at commit: 33e5033c143ef2cd869709f21e2641e06e28bdc4.

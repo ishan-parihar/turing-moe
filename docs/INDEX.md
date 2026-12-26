@@ -27,3 +27,5 @@ Outside `docs/`:
 | `evidence/` | sanitized benchmark/harness data + rejected-experiments log |
 | `scripts/upstream-sync.sh` | dual-upstream sync tooling |
 | `.github/workflows/upstream-sync.yml` | weekly sync workflow |
+
+Provenance: document map for the TuringMoE portfolio tree; snapshot at commit: 33e5033c143ef2cd869709f21e2641e06e28bdc4.

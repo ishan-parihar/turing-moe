@@ -57,3 +57,5 @@ EXEC-14, VERIF-01 audited).
   ~30 tok/s decode on 35B-A3B is near the practical ceiling for this
   card+DDR4 combination; further gains require newer hardware, not
   more flags.
+
+Provenance: rejected-lever log distilled from EXEC-* artifacts; snapshot at commit: 33e5033c143ef2cd869709f21e2641e06e28bdc4.

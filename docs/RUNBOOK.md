@@ -116,7 +116,7 @@ scripts/upstream-sync.sh --mode radar-llamacpp    # writes upstream-llamacpp-rad
 | Codex `reasoning.effort: medium` HTTP 400 | fixed by `c608dcfa9`; upgrade build |
 | Codex truncation shows `completed` | same fix — now `incomplete` + `incomplete_details` |
 | Wrong model's experts loaded | router-wide `BEL_EXPERT_GGUF_PATH` — fixed by `c608dcfa9`; keep per-model paths |
-| VRAM pressure / desktop stutter | drop `--moe-cache-mib` to 1280-1024; 2048 does not fit safely (EXEC-13) |
+| VRAM pressure / desktop stutter | drop `--moe-cache-mib` to 1280 to 1024; 2048 does not fit safely (EXEC-13) |
 | 128K context OOM | requires `--moe-cache-mib <= 1024` (292 MiB compute pp buffer needs headroom) |
 
 ## Verification gates

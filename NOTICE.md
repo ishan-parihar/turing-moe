@@ -19,7 +19,7 @@ Betelgeuse inference engine, which is itself a fork of
 
 ## TuringMoE additions
 
-All TuringMoE-specific additions (sm_75 CUDA unlocks, BasinKV tuning,
+All TuringMoE-specific additions (sm_75 CUDA kernel enablement, BasinKV tuning,
 router/harness integration, scripts, documentation, and evidence) are
 Copyright (c) 2026 Ishan Parihar and licensed under the MIT License,
 consistent with the upstream projects.

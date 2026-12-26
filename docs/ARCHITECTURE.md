@@ -153,6 +153,6 @@ CUDA 13.5 + CUB 300500 headers are the validated toolchain; ccache via
 | AC-6 | hygiene for publication | `genome doctor --strict`, `docs/INTENT.md` decision boundaries, `NOTICE.md` |
 
 Memory budget (desktop-open): VRAM 8192 MiB total; desktop baseline
-~3000-3300 MiB; free at bench start ~4565-4641 MiB (EXEC-13);
+~3000 to 3300 MiB; free at bench start ~4565 to 4641 MiB (EXEC-13);
 dense+KV-hot ~4000 MiB (`size_vram` ~3.99 GB via `/api/ps`);
 moe-cache 1536 MiB ceiling; >=400 MiB free floor enforced by launchers.
