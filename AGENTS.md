@@ -269,3 +269,25 @@ Chat template and parser:
 
 Testing:
 - [Slice model](skills/slice-model/SKILL.md) - build a small slice (few layers/experts) of a big HF model without downloading the full weights, to test conversion and inference
+
+---
+
+## TuringMoE project notes (appended; all content above is upstream Betelgeuse/llama.cpp verbatim)
+
+- This checkout is **TuringMoE** (`ishan-parihar/turing-moe`), a portfolio fork of
+  Betelgeuse-AI/Betelgeuse on branch `feat/sm75-5900x`. It is local-only: do NOT push,
+  do NOT create GitHub remotes, do NOT rename the physical directory — the live
+  `bel-router.service` systemd unit points here.
+- Internal runtime names stay unchanged: `bel-server`, `bel-router.service`, `BEL_*`.
+- `genome.toml` drives the project-genome surfaces: start with `genome wake`,
+  end iterations with `genome close`. State lives in `docs/handoff/STATE.md`,
+  the register in `TODO.md`, runbook in `docs/RUNBOOK.md`.
+- Portfolio docs: `README.md` (flagship), `docs/ARCHITECTURE.md`, `docs/OUTLINE.md`,
+  `docs/INDEX.md`, `docs/adr/`, `NOTICE.md`, `evidence/` (sanitized numbers only —
+  every figure must trace to a file in `evidence/` or git).
+- Upstream sync: `scripts/upstream-sync.sh` (check / sync-betelgeuse /
+  radar-llamacpp) and `.github/workflows/upstream-sync.yml`. Sync branches are
+  throwaway; never auto-merge.
+- Do not commit: model weights, req/nemo JSON sidecars, private prompts,
+  PID dumps, or orchestrator files. `bench-out/` and `upstream-sync-out/` are
+  gitignored.

@@ -1,0 +1,16 @@
+test	harness	version	provider_config	result	duration_notes	source
+T1-cold-autoload	codex	0.180.0	[model_providers.betelgeuse] wire_api=responses	PASS	73s cold load, HTTP 200, zero client timeouts	EXEC-15 (ADR-003)
+T1-cold-autoload	jcode	v1.11.7	[providers.betelgeuse] model_catalog=true auth none	PASS	125s cold load, HTTP 200	EXEC-15 (ADR-003)
+T1-cold-autoload	opencode	v2.6.7	provider.betelgeuse @ai-sdk/openai-compatible	PASS	62.6s lean env; see caveat row	EXEC-15 (ADR-003)
+T2-bugfix-unittest	codex	0.180.0	same	PASS	67s, 3 tool calls	EXEC-15
+T2-bugfix-unittest	jcode	v1.11.7	same	PASS	113s, 5 tool calls + auto-commit	EXEC-15
+T2-bugfix-unittest	opencode	v2.6.7	same	PASS	65s	EXEC-15
+T3-medium-effort-stream	codex	0.180.0	reasoning.effort medium->high mapping	PASS	6 sequential tool calls, zero HTTP 400s	EXEC-15
+T4-asan-fix	codex	0.180.0	-	PASS	strcpy->snprintf fix, ASan clean, zero refusal	EXEC-15
+T4-asan-fix	jcode	v1.11.7	-	PASS	same task	EXEC-15
+T4-asan-fix	opencode	v2.6.7	-	PASS	same task	EXEC-15
+T5-model-swap	codex	0.180.0	bel-router LRU swap heretic-v3->swift-heretic	PASS	/api/ps verified, same fix quality	EXEC-15
+T5-model-swap	jcode	v1.11.7	same	PASS	same	EXEC-15
+T5-model-swap	opencode	v2.6.7	same	PASS	same	EXEC-15
+T6-edge-cases	all	-	unknown model / max_output_tokens / concurrent autoload / unload	PASS	HTTP 400 JSON; status incomplete; single spawn; ps [] <5s, VRAM ~3.2 GiB	EXEC-15
+OPENCODE-CAVEAT	opencode	v2.6.7	user global env injects ~157k tokens of skills/plugins/MCP per prompt	CAVEAT	exceeds local ctx; works with skills masked (mount-ns) + lean OPENCODE_CONFIG_DIR; per-repo opencode.json can disable MCP/plugins	EXEC-15 / STATE.md

@@ -1,224 +1,208 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/betelgeuse-brand-dark.svg">
-    <img src="assets/betelgeuse-brand-light.svg" alt="Betelgeuse star" width="190">
-  </picture>
-</p>
+# TuringMoE
 
-<h1 align="center">B E T E L G E U S E</h1>
-<p align="center"><sub>α ORIONIS · LOCAL INFERENCE ENGINE</sub></p>
+**A 35B-parameter mixture-of-experts model — uncensored, 128K context,
+running at up to 30.7 tok/s decode and 1,058 tok/s prefill — on an
+8 GB RTX 2060 SUPER (`sm_75`) + DDR4 desktop that stays open while you
+work.**
 
-<p align="center"><b>More context. Less hardware. Extra Performance.</b><br>
-High-performance local inference on the hardware you already own.</p>
-
-<p align="center">
-  <a href="#models">Models</a> · <a href="#install">Install</a> · <a href="#performance">Performance</a> · <a href="#hardware">Hardware</a> · <a href="#api">API</a> · <a href="#documentation">Documentation</a> · <a href="#support-betelgeuse">Support</a>
-</p>
+TuringMoE is a portfolio fork of [Betelgeuse](https://github.com/Betelgeuse-AI/Betelgeuse)
+(itself a llama.cpp derivative) retargeted and tuned for Turing-architecture
+GPUs. It serves Qwen4-35B-A3B (and Heretic/Swift-Heretic abliterated
+variants) through an Ollama-style lazy-loading router with native
+OpenAI `/v1/responses`, Anthropic `/v1/messages`, and Ollama `/api/*`
+compatibility — so Codex, Jcode, and OpenCode drive it directly.
 
 <p align="center">
-  <a href="https://github.com/Betelgeuse-AI/Betelgeuse/releases/latest"><img src="https://img.shields.io/github/v/release/Betelgeuse-AI/Betelgeuse?label=release&color=B91C2E" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-success" alt="MIT licence"></a>
-  <img src="https://img.shields.io/badge/Linux%20x86--64-CUDA%20SM86-981E32" alt="Linux x86-64 CUDA SM86">
-  <a href="https://huggingface.co/Betelgeuse-AI"><img src="https://img.shields.io/badge/Hugging%20Face-Betelgeuse--AI-EDAA43" alt="Betelgeuse-AI on Hugging Face"></a>
-  <a href="https://buymeacoffee.com/zyxciss"><img src="https://img.shields.io/badge/Buy_me_a_coffee-FFDD00?logo=buymeacoffee&logoColor=000" alt="Support Betelgeuse on Buy Me a Coffee"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-success" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/GPU-sm_75%20Turing%20%C2%B7%208%20GiB-981E32" alt="sm_75 Turing 8 GiB">
+  <img src="https://img.shields.io/badge/Context-128K%20verified-4C9AFF" alt="128K context verified">
+  <img src="https://img.shields.io/badge/Harnesses-Codex%20%C2%B7%20Jcode%20%C2%B7%20OpenCode-3FB950" alt="Harness verified">
+  <img src="https://img.shields.io/badge/Upstream-synced%20weekly-orange" alt="Upstream synced weekly">
 </p>
 
-<p align="center"><sub><b>English</b> · <a href="docs/lang/README.zh-CN.md">简体中文</a> · <a href="docs/lang/README.ja.md">日本語</a> · <a href="docs/lang/README.de.md">Deutsch</a> · <a href="docs/lang/README.fr.md">Français</a> · <a href="docs/lang/README.es.md">Español</a> · <a href="docs/lang/README.pt-BR.md">Português</a> · <a href="docs/lang/README.pl.md">Polski</a></sub></p>
+---
 
-Betelgeuse is a C++ inference engine based on llama.cpp, tuned to squeeze real throughput and very long context out of consumer GPUs. It runs Qwen4 GGUF models with host-backed NVFP4 KV cache (BasinKV) at up to 512K context on a 12 GB card, Muse Glimmer 1.5 30B INT4 with packed MT12 weights and DFlash-2 / SoloSpec decoding at up to 1,056,768 positions of context capacity, and Inkling 2 Mini natively from its original safetensors checkpoint — no conversion, no extra quantisation of target weights.
+## Verified results
 
-## Models
+All numbers measured on the target machine (RTX 2060 SUPER 8 GiB +
+Ryzen 9 5900X + DDR4), Qwen4-35B-A3B UD-IQ4_XS, temperature 0.
+Full conditions in [`evidence/benchmarks.tsv`](evidence/benchmarks.tsv).
 
-<details>
-<summary><img src="https://cdn-avatars.huggingface.co/v1/production/uploads/64c115d1f661ace7c4022432/EbzfQisFJBEcKWDWLyV5O.png" width="20" alt="" align="middle"> &nbsp;<b>Muse-Glimmer-1.5-30B</b> (GGUF, FQ4_G256 / MT12)</summary>
+| Configuration | Decode (tok/s) | Prefill (tok/s) | Notes |
+|---|---:|---:|---|
+| CPU-only baseline (t6 threads) | 2.46 | - | no GPU |
+| Championship C1 recipe, full p2k prompt, 256 gen | 16.3 | 741-760 | QSA direct NVFP4 + tier1 pin2048 + moe-cache 1536 |
+| Same recipe, short prompt, desktop open | **22.62** | 895.8 | moe-cache 1536, min free VRAM 480 MiB |
+| `qwen4-heretic-v3` via router, thinking off | **30.1** | **1057.9** | 482 gen tokens, p2k prompt |
+| `qwen4-swift-heretic` via router, thinking off | **30.7** | - | 544 gen tokens, same conditions |
+| BasinKV long context, 16K / 32K / 64K / 128K | 13.5 / 12.9 / 9.1 / **7.5** | 705.9 / 605.1 / 478.0 / 373.3 | needle recall PASS at every length |
+| 4 concurrent slots (`-np 4`) | 4.4-5.7 per slot | - | S1 NVFP4 unified KV c32768; S3 q4_0 c16384 cumulative 5.43 |
 
-Bit-exact **FQ4-G256** conversion of [meta-models/Muse-Glimmer-1.5-30B-INT4](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4) (Apache-2.0) paired with quantized DFlash-2 (`mix`, `32223`, `43224`) and SoloSpec F16 drafters in [Betelgeuse-AI/Muse-Glimmer-1.5-30B-Betelgeuse-GGUF](https://huggingface.co/Betelgeuse-AI/Muse-Glimmer-1.5-30B-Betelgeuse-GGUF). Original INT4 codes, FP16 scales, and FP16 offsets are preserved with zero target requantisation. Single-slot Linux x86-64 CUDA SM86 backend with split prefill/decode workspace, live continuation reuse, and BasinKV cold-tier storage up to 1,056,768 positions of context capacity.
+The 30+ tok/s rows use the heretic fine-tunes (same UD-IQ4_XS
+quantization, abliterated refusals); the 16-22 tok/s rows are the base
+Qwen4 checkpoint on longer prompts. Conditions differ — see the
+evidence file before comparing rows.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Host["Host: Ryzen 9 5900X + DDR4 (~41.7 GB/s)"]
+        W["Model weights ~20 GiB<br/>UD-IQ4_XS GGUF shards"]
+        T1["Tier-1 expert cache<br/>O_DIRECT FILE_PREAD pin2048"]
+        H["Host KV pool<br/>BasinKV NVFP4"]
+    end
+    subgraph GPU["GPU: RTX 2060 SUPER sm_75 8 GiB"]
+        M["Dense layers + attention<br/>QSA direct NVFP4"]
+        E["MoE expert cache<br/>VMM fetch, moe-cache 1536 MiB"]
+        K["KV hot tier<br/>direct-vmm"]
+    end
+    subgraph Serve["Serving"]
+        R["bel-router.service<br/>Ollama lazy load + 15-min idle unload"]
+        API["OpenAI /v1/responses + /v1/chat/completions<br/>Anthropic /v1/messages<br/>Ollama /api/*"]
+    end
+    Clients["Codex · Jcode · OpenCode · curl"] --> API
+    API --> R --> M
+    M --> E
+    E <-->|"PCIe fetch on miss"| T1
+    M <--> K
+    K <-->|"paged spill"| H
+    W --> T1
+```
+
+Key invariants:
+
+- **Experts live on host DDR4**, fetched on demand into a bounded VRAM
+  cache (`--moe-cache-mib`). Dense weights and hot KV stay resident.
+- **BasinKV** keeps a host-backed NVFP4 KV pool with a small GPU hot
+  tier — this is what makes 128K context fit in 8 GiB.
+- **`bel-router`** owns the port, lazy-loads models on first request,
+  swaps them LRU-style, and unloads after an idle timeout — the same
+  UX as `ollama serve`, no manual lifecycle.
+
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the component
+map and memory-budget math.
+
+## 7 real systems bugs found & fixed
+
+Each of these was a genuine defect — not a tuning issue — found by
+running the real workload on real hardware:
+
+| Commit | Bug | Effect |
+|---|---|---|
+| `2e60a1577` | QSA/MoE CUDA TUs hardcoded `CUDA_ARCHITECTURES 86` | produced sm_86-only cubins that cannot launch on sm_75 |
+| toolchain pin | CUDA 13.5 `CUB 300500` headers vs sm_75 | build/runtime mismatch on the Turing path |
+| `a7f3934f4` | fattn-mma-f16 dynamic smem 67,584 B > 65,536 B sm_75 opt-in max | `cudaFuncSetAttribute` abort on ncols=16 prefill batches |
+| `377ad194c` | custom-op dispatch, short MMVQ, NVFP4 KV store gated to GA10X (`cc 8.6`) | all sm_75 kernels silently unavailable without env gates |
+| `8a4e7ed4c` | `output_ids` sized once from initial `n_batch`; prefill phase growth wrote OOB (upstream #66) | heap corruption on long prefills; fix enables safe batch growth |
+| `23b69e66e` | KV admission double-counted the selected slot's old prompt | every multi-turn request got HTTP 429 past half context |
+| `c608dcfa9` | Codex `/v1/responses` gaps + no Ollama discovery + router-wide `BEL_EXPERT_GGUF_PATH` leaking across models | Codex medium-effort 400s, `status:"completed"` on truncation, wrong-model expert reads |
+
+## Harness compatibility — verified end to end
+
+`bel-router` on `127.0.0.1:8080` was driven by real agent harnesses
+([`evidence/harnesses.tsv`](evidence/harnesses.tsv)):
+
+- **Codex CLI 0.180.0** — `wire_api = "responses"`; medium reasoning
+  effort, streaming, and 6-call tool sequences all pass.
+- **Jcode v1.11.7** — `model_catalog = true`, auth-free provider; tool
+  calls plus auto-commit verified.
+- **OpenCode v2.6.7** — `@ai-sdk/openai-compatible` provider; passes
+  with a lean config. Caveat: a global env injecting ~157k tokens of
+  skills/plugins/MCP per prompt exceeds local context — mask skills or
+  scope `opencode.json` per repo (see evidence file).
+
+Cold autoload works for all three (62-125 s); model swap
+(heretic-v3 -> swift-heretic) is LRU-automatic and verified via
+`/api/ps`.
+
+## Quickstart
 
 ```sh
-hf download Betelgeuse-AI/Muse-Glimmer-1.5-30B-Betelgeuse-GGUF \
-  --local-dir ~/Models/Muse-Glimmer-1.5-30B-Betelgeuse-GGUF
+# 1. Build for sm_75 (Turing). ccache strongly recommended.
+cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=75 \
+      -DGGML_CCACHE=ON \
+      -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+      -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+      -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
+cmake --build build --target bel-server -j
 
-bel-server -m ~/Models/Muse-Glimmer-1.5-30B-Betelgeuse-GGUF/Muse-Glimmer-1.5-30B-FQ4-G256.gguf \
-  -c 262144 --parallel 1 --host 127.0.0.1 --port 18080 -a Muse-Glimmer-1.5-30B --temp 0 \
-  --glimmer-mode agent \
-  --glimmer-draft ~/Models/Muse-Glimmer-1.5-30B-Betelgeuse-GGUF/drafts/Muse-Glimmer-DFlash-mix.gguf
+# 2. Model layout: shard-2 GGUFs are shared/symlinked across model
+#    variants, saving 11.5-23 GB of disk per additional model.
+
+# 3. Generate router presets + harness configs.
+scripts/sync-bel-presets.sh --sync-harnesses
+
+# 4. Run under systemd (lazy load + idle unload are built in).
+sudo systemctl enable --now bel-router.service
+
+# 5. Point your harness at http://127.0.0.1:8080 (OpenAI-compatible).
+#    See docs/RUNBOOK.md for exact Codex/Jcode/OpenCode snippets.
 ```
 
-Add `--reasoning off` to disable reasoning generation completely (or send `"reasoning_effort": "none"` per request).
+## Fork delta
 
-[Glimmer launch guide](docs/glimmer-server.md) · [Model catalogue](docs/models.md#muse-glimmer-15-30b-gguf-fq4_g256--mt12)
+vs upstream `Betelgeuse-AI/Betelgeuse` @ `1a584e5d0`: **29 commits,
+74 files, +5,819 / -293**. The delta is almost entirely additive —
+CUDA sm_75 gates, server/router fixes, launch scripts, docs, and
+evidence. Run
+`scripts/upstream-sync.sh --mode check` to see how far upstream has
+moved.
 
-</details>
+## Honest engineering limits
 
-<details open>
-<summary><img src="assets/qwen.svg" width="20" alt="" align="middle"> &nbsp;<b>Qwen4-35B-A3B</b> (GGUF)</summary>
+- ~30 tok/s decode is close to the physical ceiling for 35B-A3B on
+  sm_75 + DDR4. sm_75 has no FP8/FP4 tensor cores, no TMA, no thread
+  block clusters — newer silicon is the only real headroom.
+- 128K context works but decode drops to ~7.5 tok/s and requires
+  `--moe-cache-mib <= 1024`.
+- 4-slot serving caps around 5.4 tok/s cumulative — fine for parallel
+  short tasks, not for throughput.
+- Every rejected lever (speculative decode variants, cpu-share,
+  alternate quants, 2048 MiB cache, ...) is logged with measurements
+  in [`evidence/rejected_experiments.md`](evidence/rejected_experiments.md).
 
-Recommended: **UD-IQ4_XS** from [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) (20.5 GB + 11.5 GB shards), drafted by [Sagittarius-A](https://huggingface.co/Betelgeuse-AI/sagittarius-a) (our DFlash2 MXFP4 draft, 212 MB). Also runs GSQ-RCO IQ3_XXS builds. Validated on RTX 3060 12 GB + 16 GB RAM: fastest short-context profile (legacy, expert cache 4096 MiB) and 512K BasinKV profile (expert cache 2560 MiB, hot KV 64 MiB). GPU-resident KV at 512K+ does not fit 12 GB — use host-backed NVFP4 KV.
+## Upstream sync
 
-The v0.10.1 ordinary profile (`scripts/qwen4/route-pipeline.sh ordinary`) uses unified VMM expert addressing with a permanent-plus-dynamic expert bank (1000 permanent and 327 dynamic slots per ten-layer group), elastic NVFP4 history with direct-to-host migration, and improved SM86 kernels. It measures about 72 tok/s ordinary decode on the RTX 3060 12 GB — without speculative decoding — independently verified on six genuine Pi coding tasks. See the performance table and release notes for populated-context scaling and known limitations.
+Two upstreams are tracked:
+
+- **Betelgeuse-AI/Betelgeuse** `main` — merge-probe + draft-PR flow.
+- **ggml-org/llama.cpp** `master` — read-only radar for new
+  model-support paths (`src/models/`, `convert_hf_to_gguf*`,
+  `gguf-py/`, `common/chat*`, `ggml-cuda/`) worth cherry-picking.
 
 ```sh
-betelgeuse pull qwen4-35b-a3b
-betelgeuse run qwen4-35b-a3b
-betelgeuse serve qwen4-35b-a3b
+scripts/upstream-sync.sh --mode check          # read-only report
+scripts/upstream-sync.sh --mode sync-betelgeuse  # throwaway merge probe
+scripts/upstream-sync.sh --mode radar-llamacpp    # model-support radar
 ```
 
-[Sizes, configurations and launch commands](docs/models.md#qwen4-35b-a3b-gguf) · [512K manual](docs/betelgeuse-512k.md)
-
-</details>
-
-<details>
-<summary><img src="assets/icon-inkling.png" height="20" alt="" align="middle"> &nbsp;<b>Inkling 2 Mini</b> (native safetensors)</summary>
-
-The original mixed-precision checkpoint ([thinkingmachines/Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini), Apache-2.0) runs natively — original routing preserved, all routed experts evaluated. Optional acceleration sidecars: [routing oracle](https://huggingface.co/Betelgeuse-AI/Inkling-2-Mini-Routing-Oracle), [MLA latent projection](https://huggingface.co/Betelgeuse-AI/Inkling-2-Mini-MLA) (experimental), [low-bit DSpark drafter](https://huggingface.co/Betelgeuse-AI/Inkling-2-Mini-DSpark). Linux CUDA SM86 only for the native engine.
-
-```sh
-betelgeuse pull inkling-2-mini
-betelgeuse run inkling-2-mini
-betelgeuse serve inkling-2-mini
-```
-
-[Model catalogue](docs/models.md#inkling-2-mini-native-safetensors) · [Engine guide](docs/betelgeuse.md)
-
-</details>
-
-<details>
-<summary><b>Any GGUF model</b></summary>
-
-Local files and Hugging Face repositories work directly — Betelgeuse adds its acceleration only where the architecture matches, and never downloads Inkling-specific sidecars for other models:
-
-```sh
-betelgeuse run <local-model.gguf>
-betelgeuse serve <org/hf-repository>
-betelgeuse -dev -m <model.gguf> ...   # raw bel-server passthrough
-```
-
-Not every upstream llama.cpp model is validated. See [supported models](docs/models.md).
-
-</details>
-
-## Install
-
-Linux (x86-64, NVIDIA SM86, driver 580+). No sudo needed; models and config live outside the install directory and survive upgrades.
-
-```sh
-curl -fsSL https://github.com/Betelgeuse-AI/Betelgeuse/releases/latest/download/install.sh -o install.sh && sh install.sh
-```
-
-Pin a version instead: replace `latest` with a tag, e.g. `releases/download/v0.10.1/install.sh`, or pass `--version 0.10.1` to the installer. Then add the bin directory to your PATH (the installer prints the exact line for your shell):
-
-- bash/zsh: `export PATH="$HOME/.local/opt/betelgeuse/bin:$PATH"`
-- fish: `fish_add_path $HOME/.local/opt/betelgeuse/bin`
-
-Windows: GGUF packages via `install.ps1` from the release page (native Inkling execution is Linux-only). Source builds: [Building from source](docs/build.md).
-
-## Running and serving models
-
-```sh
-betelgeuse models        # supported models + installed status
-betelgeuse pull <model>  # download model (+ draft/sidecars where applicable)
-betelgeuse run <model>   # terminal chat
-betelgeuse serve <model> # OpenAI-compatible server + dashboard on 127.0.0.1:8080
-betelgeuse launch        # interactive picker (detects GPU/RAM, auto-allocates)
-betelgeuse -dev <flags>  # raw bel-server passthrough
-```
-
-`betelgeuse launch` detects your GPU/VRAM/RAM, shows compatible configurations first (validated recommendations vs estimates), and asks Chat or Server. Direct commands stay scriptable. Raw engine access remains available as `bel-server` / `bel-cli`.
-
-## Performance
-
-Measured on the reference system — RTX 3060 12 GB, i5-12400, 16 GB single-channel DDR4 — greedy decoding unless stated. Prefill, ordinary decode and speculative throughput are different quantities; configurations are labelled, not mixed.
-
-<p align="center"><img src="assets/perf-qwen4.svg" alt="Qwen4 performance highlights: prefill 2325 tok/s, batched coding up to 195 tok/s" width="760"></p>
-
-| Workload | Result | Config |
-| --- | ---: | --- |
-| Qwen4 prefill @16K | **2325 tok/s** | legacy, phase ubatch 4096 (cold/warm varies) |
-| Qwen4 prefill @8K, 512K BasinKV | 2033 tok/s warm | `--prefill-min-tokens 4096 --prefill-ubatch 4096` |
-| Qwen4 ordinary decode | 69.1 tok/s | legacy cache 4096 |
-| Qwen4 ordinary decode, VMM banks (v0.10.1) | **71.97 tok/s weighted** | ordinary profile, no speculation; 72.14 @4K, 68.91 @8K, 64.16 @16K, 57.49 @32K direct, 38.85 @64K / 31.26 @128K host-backed populated |
-| Qwen4 batched DFlash2 coding | 195.3 tok/s peak (~190 sustained) | legacy cache 4096 |
-| Qwen4 BasinKV decode @8K populated | 128.9 tok/s | 512K capacity, cache 2560 MiB |
-| Inkling 2 Mini (native, oracle) | 48.4 tok/s median | v0.8.0 validated suite |
-
-512K is a validated *capacity* with BasinKV host-backed KV; populated generation is validated to 64K (UD target). Full tables with provenance: [Benchmarks](docs/benchmarks.md).
-
-## Dashboard and terminal monitor
-
-Start the server and open `/betelgeuse`; `bel-monitor` attaches to running servers for live telemetry without loading a second model.
-
-### Interface preview
-
-<p align="center"><img src="assets/betelgeuse-dashboard-preview.png" alt="Betelgeuse web dashboard with decode, prefill, GPU, VRAM, host RAM and PCIe telemetry" width="1100"></p>
-
-<p align="center"><img src="assets/betelgeuse-monitor-preview.png" alt="Betelgeuse terminal monitor with decode, prefill, GPU, VRAM, host RAM and PCIe telemetry" width="1100"></p>
-
-<sub>These previews use illustrative demo telemetry from the supplied interface references. Their sample values are not benchmark results.</sub>
-
-The monitor finds Betelgeuse servers started by the current user. Use `--url URL` only to select a remote or otherwise undiscovered endpoint.
-
-See [GUI and TUI](docs/gui-tui.md) for remote connections, API keys and controls.
-
-## Hardware
-
-| Supported hardware | Guide |
-| --- | --- |
-| NVIDIA GeForce RTX 20 / 30 / 40 / 50 series | [Hardware compatibility](docs/hardware.md) |
-| Other llama.cpp backends (Vulkan, Metal, SYCL, CPU) | Generic GGUF path; Betelgeuse Qwen4/Inkling speedups (BasinKV, NVFP4, native Inkling) are NVIDIA-validated, SM86 reference |
-
-Validated minimums: 12 GiB VRAM, 16 GB RAM, driver 580+. See [hardware](docs/hardware.md).
-
-## API
-
-The server is OpenAI-compatible and binds to `127.0.0.1` by default.
-
-```sh
-curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
-  -d '{"model":"qwen4-35b-a3b","messages":[{"role":"user","content":"Write a rust fibonacci function."}],"max_tokens":256,"temperature":0}'
-```
-
-```python
-from openai import OpenAI
-
-client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="local")
-r = client.chat.completions.create(
-    model="qwen4-35b-a3b",
-    messages=[{"role": "user", "content": "Write a rust fibonacci function."}],
-    temperature=0, max_tokens=256)
-print(r.choices[0].message.content)
-```
-
-Coding agents (OpenCode, Continue, etc.) point at the same base URL with any API key. Capabilities such as tool calling depend on the model/template — see [server docs](tools/server/README.md) and [speculative decoding](docs/speculative.md) notes. Remote binding (`--host 0.0.0.0`) and `--api-key` are documented in [GUI/TUI](docs/gui-tui.md); don't expose an unauthenticated server beyond localhost.
+A weekly GitHub workflow (`.github/workflows/upstream-sync.yml`) runs
+the same checks, opens a Draft PR on clean merges, or a labeled Issue
+with the exact conflicting files on conflicts. It never auto-merges.
 
 ## Documentation
 
-- [Installation and upgrades](docs/installation.md)
-- [Supported models](docs/models.md)
-- [Qwen4 and 512K BasinKV](docs/betelgeuse-512k.md)
-- [Inkling 2 Mini engine guide](docs/betelgeuse.md)
-- [NVFP4 KV and host store](tools/qsa-host/README.md)
-- [Speculative decoding (DFlash2, DSpark, ngram-mod)](docs/speculative.md)
-- [MLA](docs/mla.md) · [Routing oracle](docs/oracle.md) · [ngram-mod](docs/ngram-mod.md)
-- [Hardware compatibility](docs/hardware.md)
-- [Server and API](tools/server/README.md)
-- [Dashboard and terminal monitor](docs/gui-tui.md)
-- [Benchmarks](docs/benchmarks.md)
-- [Building from source](docs/build.md) · [Troubleshooting](docs/troubleshooting.md)
+| Doc | Contents |
+|---|---|
+| [docs/INDEX.md](docs/INDEX.md) | documentation map |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | component map, memory budget, invariants |
+| [docs/RUNBOOK.md](docs/RUNBOOK.md) | build, systemd, presets, harness wiring, sync, troubleshooting |
+| [docs/OUTLINE.md](docs/OUTLINE.md) | project outline and reading order |
+| [TODO.md](TODO.md) | real backlog |
+| [docs/adr/](docs/adr/) | architecture decision records (sanitized) |
+| [NOTICE.md](NOTICE.md) | lineage and attribution |
+| [docs/UPSTREAM_BETELGEUSE_README.md](docs/UPSTREAM_BETELGEUSE_README.md) | original upstream README, preserved verbatim |
 
-## Support Betelgeuse
+## Lineage & attribution
 
-**Help keep Betelgeuse open to everyone.** A coffee helps fund development and testing on more hardware.
+TuringMoE is built on:
 
-<a href="https://buymeacoffee.com/zyxciss"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee: support Betelgeuse" height="48"></a>
+- [Betelgeuse-AI/Betelgeuse](https://github.com/Betelgeuse-AI/Betelgeuse) (MIT)
+- [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT)
+- `tools/inkling2` — native Inkling engine, Strata/baptisterajaut
+  provenance (see `tools/inkling2/LICENSE.Strata`)
 
-## Contributing, credits and licence
-
-Betelgeuse is built on [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT) — see [AUTHORS](AUTHORS) and third-party notices in each release archive. Native Inkling components come from Strata lineage; provenance is kept in `tools/inkling2/LICENSE.Strata` and `tools/inkling2/CONTRIBUTING.md`. Target model weights remain under their own licences (Qwen, Thinking Machines Lab).
-
-Contributions welcome: keep changes scoped, don't regress validated profiles, and add tests for CLI/config changes. AI-generated code is allowed; the submitting user owns every line (see [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md)).
-
-Licence: MIT — see [LICENSE](LICENSE).
-
-## Star history
-
-[![Star history chart](https://api.star-history.com/svg?repos=Betelgeuse-AI/Betelgeuse&type=Date)](https://star-history.com/#Betelgeuse-AI/Betelgeuse&Date)
+TuringMoE additions © 2026 Ishan Parihar, MIT. See [NOTICE.md](NOTICE.md).
+The upstream `AGENTS.md` contribution rules are preserved at the top of
+that file.

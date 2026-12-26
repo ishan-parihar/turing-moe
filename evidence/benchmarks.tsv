@@ -1,0 +1,19 @@
+milestone	exec	arm	prompt_n	gen_n	kv_mode	thinking	moe_cache_mib	swap	desktop_state	decode_tok_s	prefill_tok_s	notes	source
+EXEC-06-cpu-baseline	EXEC-06	cpu-t6	-	-	-	off	-	-	off	2.46	-	CPU-only tier baseline (no GPU)	STATE.md
+EXEC-06-cpu-baseline	EXEC-06	cpu-t12	-	-	-	off	-	-	off	1.80	-	t12 thread breakeven arm	STATE.md
+EXEC-06-cpu-draft	EXEC-06	dflash2-cpu-draft	-	-	-	off	-	-	off	4.09	-	DFlash-2 CPU draft, 67.5% acceptance, draft=sagittarius-a	STATE.md
+EXEC-09-championship	EXEC-09/10/11	C0-baseline	full-p2k	256	direct-vmm	-	-	-	resident	15.4-16.3	-	decode flat across all arms; ~21 tok/s earlier was small-prompt artifact	STATE.md (VERIF-01)
+EXEC-10-championship	EXEC-09/10/11	C1-winner	full-p2k	256	direct-vmm	-	1536	FILE_PREAD pin2048	resident	16.3	741-760	QSA DIRECT NVFP4 + tier1 pin2048 + moe-cache 1536; pswpin 141k->38k pages vs C0; kv_gpu=125.9MB kv_host=0 mapped_cells=8192	STATE.md (VERIF-01)
+EXEC-10-championship	EXEC-09/10/11	C2-C4	full-p2k	256	direct-vmm	-	varies	varies	resident	15.4-16.3	-	within noise of C1; C4 parity-clean but +650k pswpout, zero gain	STATE.md (VERIF-01)
+EXEC-11-longctx	EXEC-11	basinKV-16K	~16K	-	direct-vmm	-	1024-1536	-	-	13.5	705.9	needle ZXQ-417-DELTA recall PASS	STATE.md (VERIF-01)
+EXEC-11-longctx	EXEC-11	basinKV-32K	~32K	-	direct-vmm	-	1024-1536	-	-	12.9	605.1	needle recall PASS	STATE.md (VERIF-01)
+EXEC-11-longctx	EXEC-11	basinKV-64K	~64K	-	direct-vmm	-	1024-1536	-	-	9.1	478.0	needle recall PASS	STATE.md (VERIF-01)
+EXEC-11-longctx	EXEC-11	basinKV-128K	130339	192	direct-vmm	-	<=1024	-	-	7.5	373.3	needle recall PASS; requires moe-cache-mib<=1024 (1536 OOM'd on 292MiB compute pp buffer)	STATE.md (VERIF-01)
+EXEC-11-4slot	EXEC-11	S1-nvfp4-4slot	-	4x200	-	off	-	-	-	4.4-5.7	-	-np 4, kv_unified, c32768 per slot, KV_TYPE=nvfp4; all 4 slots active mid-flight	STATE.md (VERIF-01)
+EXEC-11-4slot	EXEC-11	S3-q4_0-4slot	-	512-total	-	off	1280	-	-	5.43	-	cumulative telemetry t/s; n_ctx_slot 4096, KV_TYPE=q4_0, cache 1280; oversized prompt -> HTTP 400 exceed_context_size_error	STATE.md (VERIF-01)
+EXEC-13-cache1536	EXEC-13	cache1536-p2k	3978	256	direct-vmm	-	1536	-	desktop-open	22.62	895.8	peak VRAM 7321 MiB, min free 480 MiB; desktop baseline ~3.0-3.3 GiB used	EXEC-13 artifact R15/bench/cachebench-*
+EXEC-13-cache2048	EXEC-13	cache2048-p2k	3978	256	direct-vmm	-	2048	-	desktop-open	16.46	889.6	REJECTED: min free VRAM 108 MiB (<400 floor); runtime clamped cache 2048->~1960; decode -27%	EXEC-13 artifact R15/bench/cachebench-*
+EXEC-14-heretic-v3	EXEC-14	heretic-v3-chat	p2k	482-gen	direct-vmm	-	1536	-	desktop-open	30.1	1057.9	prefill 2034 tok @ 1057.9 t/s; /v1/chat/completions thinking off via bel-router	EXEC-14 artifact R16
+EXEC-14-swift-heretic	EXEC-14	swift-heretic-chat	p2k	544-gen	direct-vmm	-	1536	-	desktop-open	30.7	-	same prompt/conditions as heretic-v3; decode delta ~2% within noise; both UD-IQ4_XS	EXEC-14 artifact R16
+EXEC-15-smoke	EXEC-11	openai-toolcall	-	-	direct-vmm	-	1536	-	resident	16.57	-	/v1/chat/completions SSE tool_call get_weather{Paris} finish_reason=tool_calls	STATE.md (VERIF-01)
+EXEC-15-smoke	EXEC-11	anthropic-messages	-	-	direct-vmm	-	1536	-	resident	17.59	-	/v1/messages ANTHROPIC_OK with thinking block	STATE.md (VERIF-01)

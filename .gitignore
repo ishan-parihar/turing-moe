@@ -157,3 +157,34 @@ AGENTS.local.md
 # TuringMoE local artifacts
 /bench-out/
 /upstream-sync-out/
+
+# genome runtime state (locks, temp files, recon tokens, read marks)
+*.genome-lock
+*.genome-tmp
+.genome/
+
+# genome sensitive & local secrets (begin)
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.token
+credentials*.json
+service-account*.json
+id_rsa
+id_ed25519
+id_ecdsa
+*.secret
+*.secret.*
+web_auth.json
+telegram*.json
+.netrc
+secrets/
+# genome sensitive & local secrets (end)
