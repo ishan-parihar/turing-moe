@@ -4784,7 +4784,12 @@ public:
         }
         int64_t used = 0;
         for (const auto & s : slots) {
-            used += (int64_t) s.prompt.n_tokens();
+            // the selected slot is rewritten by this task: its reusable prefix
+            // stays inside `required` and the rest is freed, so only other
+            // slots count as occupied
+            if (s.id != slot.id) {
+                used += (int64_t) s.prompt.n_tokens();
+            }
         }
         const int64_t required = std::min<int64_t>((int64_t) task.n_tokens(), (int64_t) slot.n_ctx);
         const int64_t reserve  = kv_admission_reserve > 0 ? kv_admission_reserve : (int64_t) std::max<int32_t>(1, n_batch_logical);
