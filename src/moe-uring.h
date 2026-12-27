@@ -1,6 +1,6 @@
 #pragma once
 
-#ifdef _WIN32
+#if defined(_WIN32) || !(defined(__has_include) && __has_include(<liburing.h>))
 #include <cerrno>
 #include <cstdint>
 
@@ -28,8 +28,8 @@ static inline int io_uring_wait_cqe(io_uring *, io_uring_cqe **) { return -ENOSY
 static inline void io_uring_cqe_seen(io_uring *, io_uring_cqe *) {}
 static inline void io_uring_prep_read(io_uring_sqe *, int, void *, unsigned, std::uint64_t) {}
 static inline void io_uring_prep_cancel64(io_uring_sqe *, std::uint64_t, int) {}
-static inline void io_uring_sqe_set_data(io_uring_sqe * sqe, void * data) { sqe->user_data = (std::uint64_t) (std::uintptr_t) data; }
-static inline void io_uring_sqe_set_data64(io_uring_sqe * sqe, std::uint64_t data) { sqe->user_data = data; }
+static inline void io_uring_sqe_set_data(io_uring_sqe * sqe, void * data) { if (sqe) sqe->user_data = (std::uint64_t) (std::uintptr_t) data; }
+static inline void io_uring_sqe_set_data64(io_uring_sqe * sqe, std::uint64_t data) { if (sqe) sqe->user_data = data; }
 static inline void * io_uring_cqe_get_data(const io_uring_cqe * cqe) { return (void *) (std::uintptr_t) cqe->user_data; }
 static inline std::uint64_t io_uring_cqe_get_data64(const io_uring_cqe * cqe) { return cqe->user_data; }
 

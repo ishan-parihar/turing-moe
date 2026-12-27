@@ -11,7 +11,9 @@
 #include "moe-platform.h"
 #include "moe-uring.h"
 
-#include <cuda_runtime.h>
+#if !(defined(__has_include) && __has_include(<cuda_runtime.h>))
+#define MOE_PAGER_CUDA_STUBS 1
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -23,6 +25,64 @@
 #include <limits>
 #include <filesystem>
 #include <time.h>
+
+#ifdef MOE_PAGER_CUDA_STUBS
+// CPU-only targets have no CUDA runtime. The pager is never initialised
+// without a CUDA backend, but the translation unit must still compile and
+// link; the stubs below mirror the used entry points.
+typedef int cudaError_t;
+enum {
+    cudaSuccess          = 0,
+    cudaErrorNotReady    = 1,
+    cudaErrorUnknown     = 999
+};
+enum {
+    cudaEventDisableTiming = 0x2
+};
+enum {
+    cudaHostAllocDefault    = 0x0,
+    cudaHostRegisterDefault = 0x0
+};
+enum {
+    cudaMemcpyHostToHost     = 0,
+    cudaMemcpyHostToDevice   = 1,
+    cudaMemcpyDeviceToHost   = 2,
+    cudaMemcpyDeviceToDevice = 3
+};
+enum {
+    cudaStreamNonBlocking = 0x1
+};
+
+static inline cudaError_t cudaEventCreateWithFlags(cudaEvent_t * event, unsigned int) {
+    *event = (cudaEvent_t) (std::uintptr_t) 1;
+    return cudaSuccess;
+}
+static inline cudaError_t cudaEventDestroy(cudaEvent_t) { return cudaSuccess; }
+static inline cudaError_t cudaEventSynchronize(cudaEvent_t) { return cudaSuccess; }
+static inline cudaError_t cudaEventQuery(cudaEvent_t) { return cudaSuccess; }
+static inline cudaError_t cudaEventRecord(cudaEvent_t, cudaStream_t) { return cudaSuccess; }
+static inline const char * cudaGetErrorString(cudaError_t) { return "no CUDA runtime"; }
+template <typename T>
+static inline cudaError_t cudaHostAlloc(T ** ptr, size_t size, unsigned int) {
+    *ptr = (T *) std::malloc(size);
+    return *ptr ? cudaSuccess : cudaErrorUnknown;
+}
+static inline cudaError_t cudaHostRegister(void *, size_t, unsigned int) { return cudaSuccess; }
+static inline cudaError_t cudaHostUnregister(void *) { return cudaSuccess; }
+static inline cudaError_t cudaFreeHost(void * ptr) { std::free(ptr); return cudaSuccess; }
+static inline cudaError_t cudaMemcpy(void * dst, const void * src, size_t size, int) {
+    std::memcpy(dst, src, size);
+    return cudaSuccess;
+}
+static inline cudaError_t cudaMemcpyAsync(void * dst, const void * src, size_t size, int, cudaStream_t) {
+    return cudaMemcpy(dst, src, size, 0);
+}
+static inline cudaError_t cudaStreamCreateWithFlags(cudaStream_t * stream, unsigned int) {
+    *stream = (cudaStream_t) (std::uintptr_t) 1;
+    return cudaSuccess;
+}
+static inline cudaError_t cudaStreamSynchronize(cudaStream_t) { return cudaSuccess; }
+#endif
 
 static double now_s() {
     return moe_now_s();

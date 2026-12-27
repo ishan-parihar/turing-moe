@@ -152,6 +152,16 @@ static inline double moe_now_s() {
 using moe_off_t = off_t;
 using moe_ssize_t = ssize_t;
 
+#ifndef O_DIRECT
+#define O_DIRECT 0
+#endif
+
+#ifndef POSIX_FADV_RANDOM
+#define POSIX_FADV_RANDOM 1
+#define POSIX_FADV_WILLNEED 3
+#define POSIX_FADV_DONTNEED 4
+#endif
+
 #define MOE_MAP_FAILED MAP_FAILED
 
 static inline int moe_open(const char * path, int flags) {
@@ -198,6 +208,7 @@ static inline int moe_munmap(void * address, size_t size) {
     return ::munmap(address, size);
 }
 
+#ifdef __linux__
 static inline int moe_file_advise(int fd, moe_off_t offset, moe_off_t size, int advice) {
     return ::posix_fadvise(fd, offset, size, advice);
 }
@@ -205,6 +216,15 @@ static inline int moe_file_advise(int fd, moe_off_t offset, moe_off_t size, int 
 static inline int moe_readahead(int fd, moe_off_t offset, size_t size) {
     return ::readahead(fd, offset, size);
 }
+#else
+static inline int moe_file_advise(int, moe_off_t, moe_off_t, int advice) {
+    return advice == POSIX_FADV_RANDOM ? 0 : ENOTSUP;
+}
+
+static inline int moe_readahead(int, moe_off_t, size_t) {
+    return ENOTSUP;
+}
+#endif
 
 static inline size_t moe_page_size() {
     return (size_t) sysconf(_SC_PAGESIZE);
