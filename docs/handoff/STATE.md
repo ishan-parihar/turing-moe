@@ -26,7 +26,9 @@ Physical directory name `betelgeuse-turing` is locked: live
 - GitHub Actions: all fork-inapplicable upstream workflows disabled via
   `gh workflow disable` (YAML kept on disk; list + rationale in
   `docs/RUNBOOK.md` "GitHub Actions"). Portability fixes for
-  `moe_pager`/`moe-uring`/`moe-platform`/`ggml-backend` landed in
-  `237f9ea94`; scheduled CIs re-verified via `workflow_dispatch`.
+  `moe_pager`/`moe-uring`/`moe-platform`/`ggml-backend`/tests landed in
+  `237f9ea94`..`cfafc79d5`. CI (msys) UCRT64+CLANG64, CI (cross), and
+  CI (apple - daily) all GREEN on `cfafc79d5` (verified via
+  `workflow_dispatch` runs 52120293463 / 52118291471 / 52120296699).
 
-Provenance: state snapshot for `feat/sm75-5900x`; figures trace to `evidence/`; snapshot at commit: 237f9ea9468bd7b3cc0aaf53ce0cee80866d571b.
+Provenance: state snapshot for `feat/sm75-5900x`; figures trace to `evidence/`; snapshot at commit: cfafc79d5a4ed28c2ea3b65b02e577def3967043.
