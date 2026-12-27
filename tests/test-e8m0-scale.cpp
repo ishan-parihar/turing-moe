@@ -9,6 +9,7 @@
 // and validates their edge-case behaviour over logspace(1e-30, 1e30), denormal
 // boundaries, zero, NaN and Inf. Any discrepancy found is reported, not fixed.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>

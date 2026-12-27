@@ -22,6 +22,23 @@
 #include <string>
 #include <vector>
 
+static int env_set(const char * name, const char * value, int overwrite) {
+#ifdef _WIN32
+    (void) overwrite;
+    return _putenv_s(name, value);
+#else
+    return setenv(name, value, overwrite);
+#endif
+}
+
+static int env_unset(const char * name) {
+#ifdef _WIN32
+    return _putenv_s(name, "");
+#else
+    return unsetenv(name);
+#endif
+}
+
 namespace {
 
 struct bench_ctx {
@@ -219,14 +236,14 @@ int main() {
             const int64_t K = shapes[s][0], N = shapes[s][1], nc = ncols_list[c];
 
             std::vector<float> y_ref, y_f16;
-            unsetenv("GGML_CUDA_CUBLAS_COMPUTE_TYPE");
+            env_unset("GGML_CUDA_CUBLAS_COMPUTE_TYPE");
             bench_result r_def = bench_mul_mat(bc, GGML_TYPE_BF16, K, N, nc, 2000 + s*31 + c, &y_ref);
             print_row("bf16-default", "BF16", K, N, nc, r_def);
 
-            setenv("GGML_CUDA_CUBLAS_COMPUTE_TYPE", "f16", 1);
+            env_set("GGML_CUDA_CUBLAS_COMPUTE_TYPE", "f16", 1);
             bench_result r_f16 = bench_mul_mat(bc, GGML_TYPE_BF16, K, N, nc, 2000 + s*31 + c, &y_f16);
             print_row("bf16-f16tc", "BF16", K, N, nc, r_f16);
-            unsetenv("GGML_CUDA_CUBLAS_COMPUTE_TYPE");
+            env_unset("GGML_CUDA_CUBLAS_COMPUTE_TYPE");
 
             if (y_ref.size() == y_f16.size() && !y_ref.empty()) {
                 double sq = 0.0, ref_sq = 0.0;
@@ -245,12 +262,12 @@ int main() {
     // ---- BEL_BF16_F16_TC env gate: should select the same FP16-TC path ----
     for (int s = 0; s < 4; ++s) {
         const int64_t K = shapes[s][0], N = shapes[s][1];
-        unsetenv("GGML_CUDA_CUBLAS_COMPUTE_TYPE");
-        setenv("BEL_BF16_F16_TC", "1", 1);
+        env_unset("GGML_CUDA_CUBLAS_COMPUTE_TYPE");
+        env_set("BEL_BF16_F16_TC", "1", 1);
         bench_result r_bel = bench_mul_mat(bc, GGML_TYPE_BF16, K, N, 8, 3000 + s);
         print_row("bf16-bel-env", "BF16", K, N, 8, r_bel);
     }
-    unsetenv("BEL_BF16_F16_TC");
+    env_unset("BEL_BF16_F16_TC");
 
     ggml_backend_free(bc.backend);
     return 0;
