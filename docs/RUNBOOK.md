@@ -105,6 +105,36 @@ scripts/upstream-sync.sh --mode radar-llamacpp    # writes upstream-llamacpp-rad
   same on a schedule: Draft PR on clean merge, labeled `upstream-sync`
   Issue on conflict. It never auto-merges.
 
+## GitHub Actions
+
+Active (must stay green): the scheduled build CIs `CI (msys)`,
+`CI (cross)`, `CI (apple - daily)`, `Build Actions Cache`,
+`Close inactive issues`, `upstream-sync`, plus every GitHub-hosted
+`build-*`/`server`/`ui`/lint/test workflow (they fire on `master`
+pushes and PRs only, so they stay quiet on `main`).
+
+Intentionally disabled via `gh workflow disable` (YAML kept on disk so
+upstream merges stay conflict-free; re-enable with
+`gh workflow enable <file>.yml` if the fork ever gets the missing
+runners/secrets):
+
+- `build-cann.yml` — upstream commented out its only job; a zero-job
+  workflow fails every push evaluation.
+- `winget.yml`, `docker.yml`, `release*.yml`, `make-release.yml`,
+  `betelgeuse-{release,package}.yml`, `gguf-publish.yml`,
+  `ui-{publish,chat-publish,lib-publish,storybook}.yml` — publish
+  pipelines needing upstream secrets (`DEPLOY_KEY_RELEASE`,
+  `MINISIGN_SECRET_KEY`, `PYPI_API_TOKEN`, `hf_token`, HF tokens).
+- `server-sanitize.yml`, `models-check.yml`, `hip-quality-check.yml`,
+  `behavior-check.yml`, `build-and-test-snapdragon.yml` — need
+  `HF_TOKEN_*`/`QDC_API_KEY` secrets or `hf-jobs` runners.
+- `ci-self-hosted-*.yml`, `server-{self-hosted,speculative}.yml`,
+  `ui-{self-hosted,build-self-hosted}.yml`, `build-{wasm,wasi,vulkan,
+  virtgpu}.yml`, `ai-issues.yml` — require self-hosted runners that
+  do not exist on this fork.
+- `labeler.yml`, `pr-draft-label.yml`, `pr-video-demo-label.yml`,
+  `copilot-setup-steps.yml` — upstream PR/copilot bots.
+
 ## Troubleshooting
 
 | Symptom | Cause / fix |

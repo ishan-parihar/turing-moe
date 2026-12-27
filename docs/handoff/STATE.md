@@ -23,5 +23,10 @@ Physical directory name `betelgeuse-turing` is locked: live
   sync-betelgeuse / radar-llamacpp) plus weekly
   `.github/workflows/upstream-sync.yml`. Never auto-merges.
 - Open backlog: `TODO.md`.
+- GitHub Actions: all fork-inapplicable upstream workflows disabled via
+  `gh workflow disable` (YAML kept on disk; list + rationale in
+  `docs/RUNBOOK.md` "GitHub Actions"). Portability fixes for
+  `moe_pager`/`moe-uring`/`moe-platform`/`ggml-backend` landed in
+  `237f9ea94`; scheduled CIs re-verified via `workflow_dispatch`.
 
-Provenance: state snapshot for `feat/sm75-5900x`; figures trace to `evidence/`; snapshot at commit: 33e5033c143ef2cd869709f21e2641e06e28bdc4.
+Provenance: state snapshot for `feat/sm75-5900x`; figures trace to `evidence/`; snapshot at commit: 237f9ea9468bd7b3cc0aaf53ce0cee80866d571b.
